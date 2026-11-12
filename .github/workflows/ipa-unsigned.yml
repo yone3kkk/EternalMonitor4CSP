@@ -1,0 +1,70 @@
+# Fork-only (EternalMonitor4CSP): builds an unsigned .ipa for sideloading with
+# SideStore, which re-signs it on the iPad with a free Apple ID. Manual runs
+# only, so pushes never spend macOS minutes. Not intended for upstream.
+name: iPad unsigned IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ipa-unsigned-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build unsigned IPA
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      # Same Xcode as upstream's Release archive (testflight.yml).
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Archive without signing
+        # Mirrors scripts/testflight-local.sh --dry-run. No secrets reach this
+        # job, so the diagnostics endpoint and ingest key stay empty.
+        run: |
+          xcodebuild -version
+          BUILD=$((1000 + GITHUB_RUN_NUMBER))
+          echo "BUILD=$BUILD" >> "$GITHUB_ENV"
+          set -o pipefail
+          xcodebuild -project ios/EternalMonitor.xcodeproj -scheme EternalMonitor \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath build/ipa/EternalMonitor.xcarchive \
+            -derivedDataPath build/ipa/DerivedData \
+            "CURRENT_PROJECT_VERSION=$BUILD" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            archive > build-archive.log 2>&1 || { tail -80 build-archive.log; exit 1; }
+          tail -5 build-archive.log
+      - name: Package the IPA
+        run: |
+          APP=build/ipa/EternalMonitor.xcarchive/Products/Applications/EternalMonitor.app
+          test -d "$APP"
+          rm -rf build/ipa/out && mkdir -p build/ipa/out/Payload
+          cp -R "$APP" build/ipa/out/Payload/
+          (cd build/ipa/out && zip -qry EternalMonitor4CSP-unsigned.ipa Payload)
+          # MIT: ship the license next to the binary.
+          cp LICENSE build/ipa/out/LICENSE
+          SHA=$(shasum -a 256 build/ipa/out/EternalMonitor4CSP-unsigned.ipa | cut -d' ' -f1)
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")
+          {
+            echo "### Unsigned IPA"
+            echo "- version: $VERSION ($BUILD)"
+            echo "- commit: ${GITHUB_SHA::7}"
+            echo "- sha256: \`$SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EternalMonitor4CSP-unsigned-${{ env.BUILD }}
+          path: |
+            build/ipa/out/EternalMonitor4CSP-unsigned.ipa
+            build/ipa/out/LICENSE
+          retention-days: 14
