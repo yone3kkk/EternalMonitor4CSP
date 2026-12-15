@@ -23,6 +23,7 @@ mod driver_wait;
 mod feedback_panel;
 mod fonts;
 mod icons;
+mod page_fingers;
 mod page_performance;
 mod page_settings;
 mod page_stream;
@@ -663,6 +664,7 @@ impl AnalyzerApp {
             stream_audio: self.control.shared.audio_enabled.load(Ordering::SeqCst),
             vdd_match_resolution: self.settings_vdd_match,
             vdd_orientation: self.settings_vdd_orientation,
+            fingers: crate::input::fingers::current(),
             start_on_boot: self.settings_start_on_boot,
             keep_running_in_tray: self.settings_keep_running_in_tray,
             tray_icon_used: self.tray_icon_used,

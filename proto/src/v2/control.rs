@@ -84,6 +84,17 @@ pub const HOSTCAP_MEDIA_SIZE: u16 = 1 << 7;
 /// asks early only a host that sets it, since an older one moves its window
 /// for any grant.
 pub const HOSTCAP_KEYFRAME_PER_LOSS: u16 = 1 << 8;
+/// EternalMonitor4CSP fork: the host takes raw finger contacts as input
+/// kind 7 and decides itself what they do (palm rejection, gestures as
+/// Windows touch). An iPad in drawing mode sends its fingers this way only
+/// to a host that sets the bit; other hosts keep getting none. The top bit
+/// keeps clear of the bits upstream hands out from the bottom.
+///
+/// Kind 7 uses the 30-byte input_ver 1 layout: `keycode` is the contact's
+/// id, unique while it touches; `pressure_x1000` its major radius in tenths
+/// of a point; `scroll_dx` that radius' tolerance in tenths of a point;
+/// phases are began, moved, ended and cancelled.
+pub const HOSTCAP_FINGERS: u16 = 1 << 15;
 /// The smallest media datagram an iPad may ask for: the IPv4 minimum
 /// reassembly size, also the smallest packet size the PC's own setting takes.
 pub const MIN_MEDIA_DGRAM: u16 = 576;

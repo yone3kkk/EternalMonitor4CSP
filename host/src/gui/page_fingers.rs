@@ -1,0 +1,183 @@
+//! EternalMonitor4CSP fork: the settings of the iPad's fingers
+//! (`input::fingers`), on the Settings page. Fork text is Japanese only and
+//! stays out of the translation catalog.
+
+use std::time::Instant;
+
+use eframe::egui::{self, vec2, Ui};
+
+use super::theme::*;
+use super::widgets::{self, GAP};
+use super::AnalyzerApp;
+use crate::input::fingers::{self, FingerMode, FingerSettings, TapAction};
+
+impl AnalyzerApp {
+    pub(super) fn fingers_section(&mut self, ui: &mut Ui) {
+        let before = fingers::current();
+        let mut s = before;
+        widgets::section_label(ui, "指（EternalMonitor4CSP）");
+        widgets::list_card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            widgets::setting_row(
+                ui,
+                "指の扱い",
+                "iPad の「ペンで描画」がオンのときの指。キャンバス：指は移動・拡大縮小・回転だけに使い、手のひらほど大きい接触は無視する。ホバー：大きさでは判定しない。ペンのみ：指を使わない。どのモードでも、ペンが近いあいだに置いた指は離すまで無視する。",
+                300.0,
+                |ui| {
+                    widgets::segmented(
+                        ui,
+                        "finger_mode",
+                        &mut s.mode,
+                        &[
+                            (FingerMode::Canvas, "キャンバス"),
+                            (FingerMode::Hover, "ホバー"),
+                            (FingerMode::PenOnly, "ペンのみ"),
+                        ],
+                    );
+                },
+            );
+            widgets::divider(ui);
+            let canvas = s.mode == FingerMode::Canvas;
+            slider_row(
+                ui,
+                "手のひらとみなす大きさ",
+                "キャンバスモードで、接触の半径（iPad のポイント）がこれより大きいものを手のひらとして無視する。",
+                canvas,
+                &mut s.palm_radius_pt,
+                10.0..=80.0,
+                1.0,
+                "pt",
+            );
+            widgets::divider(ui);
+            widgets::setting_row(
+                ui,
+                "1本指も送る",
+                "オフ：指は2本そろってから PC に届く。オン：1本でも届き、何をするかはクリスタの設定（シングルスワイプ、修飾キー設定のロングプレス）で決まる。",
+                64.0,
+                |ui| {
+                    widgets::toggle(ui, &mut s.single_finger, "1本指も送る");
+                },
+            );
+            widgets::divider(ui);
+            tap_row(ui, "2本指でタップ", "two_tap", &mut s.two_finger_tap, TapAction::Undo, "取り消し");
+            widgets::divider(ui);
+            tap_row(ui, "3本指でタップ", "three_tap", &mut s.three_finger_tap, TapAction::Redo, "やり直し");
+            widgets::divider(ui);
+            ms_row(
+                ui,
+                "指を送る時間差",
+                "2本の指を少しずらして PC に送る。同時に送るとクリスタのキャンバスが一瞬崩れる。",
+                &mut s.stagger_ms,
+                0.0..=200.0,
+            );
+            widgets::divider(ui);
+            ms_row(
+                ui,
+                "判定を待つ時間",
+                "指が届いてから、クリスタがジェスチャーを判定し終えるまで指を動かさずに待つ。",
+                &mut s.ease_wait_ms,
+                0.0..=400.0,
+            );
+            widgets::divider(ui);
+            ms_row(
+                ui,
+                "追いつく時間",
+                "待ったあと、実際の指の位置まで少しずつ近づける時間。短いと一度に飛ぶ。",
+                &mut s.ease_ramp_ms,
+                0.0..=400.0,
+            );
+            widgets::divider(ui);
+            ms_row(
+                ui,
+                "タップとみなす時間",
+                "これより短く、ほとんど動かさずに離した指はタップ。",
+                &mut s.tap_ms,
+                100.0..=500.0,
+            );
+            widgets::divider(ui);
+            let mut slop = s.tap_slop_px as f32;
+            slider_row(
+                ui,
+                "タップとみなす動き",
+                "これより大きく動いた指はタップではなく、ジェスチャーとして PC に送る（PC の画面のピクセル）。",
+                true,
+                &mut slop,
+                8.0..=64.0,
+                2.0,
+                "px",
+            );
+            s.tap_slop_px = slop.round() as u32;
+            widgets::divider(ui);
+            widgets::setting_row(
+                ui,
+                "初期値に戻す",
+                "この節の設定をすべて初期値に戻す。",
+                120.0,
+                |ui| {
+                    if ui.button("初期値に戻す").clicked() {
+                        s = FingerSettings::default();
+                    }
+                },
+            );
+        });
+        ui.add_space(GAP - 6.0);
+        if s != before {
+            fingers::set_current(s);
+            // Sliders change every frame while dragged: saved once they rest.
+            self.settings_dirty_at = Some(Instant::now());
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn slider_row(
+    ui: &mut Ui,
+    title: &str,
+    description: &str,
+    enabled: bool,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    unit: &str,
+) {
+    widgets::setting_row(ui, title, description, 290.0, |ui| {
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.add_sized(
+                vec2(64.0, 24.0),
+                egui::Label::new(mono(format!("{value:.0} {unit}"), 13.0)),
+            );
+            widgets::slider(ui, value, range, step, 210.0, title);
+        });
+    });
+}
+
+fn ms_row(
+    ui: &mut Ui,
+    title: &str,
+    description: &str,
+    value: &mut u32,
+    range: std::ops::RangeInclusive<f32>,
+) {
+    let mut ms = *value as f32;
+    slider_row(ui, title, description, true, &mut ms, range, 10.0, "ms");
+    *value = ms.round() as u32;
+}
+
+fn tap_row(
+    ui: &mut Ui,
+    title: &str,
+    id: &str,
+    value: &mut TapAction,
+    action: TapAction,
+    label: &str,
+) {
+    widgets::setting_row(
+        ui,
+        title,
+        "PC に送るキー操作（Ctrl+Z / Ctrl+Y）。",
+        230.0,
+        |ui| {
+            widgets::segmented(ui, id, value, &[(action, label), (TapAction::None, "なし")]);
+        },
+    );
+}

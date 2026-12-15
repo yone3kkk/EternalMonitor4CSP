@@ -153,6 +153,8 @@ impl AnalyzerApp {
         });
         ui.add_space(GAP - 6.0);
 
+        self.fingers_section(ui);
+
         // ── Security ────────────────────────────────────────────────────────
         widgets::section_label(ui, tr("Security"));
         widgets::list_card().show(ui, |ui| {

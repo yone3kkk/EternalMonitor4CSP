@@ -335,6 +335,10 @@ struct HelloAck: Equatable {
     /// The PC answers a GapLoss request at once when it names a frame from
     /// the PC's last recovery keyframe on (`ControlChannel.sendKeyframeRequest`).
     static let hostCapKeyframePerLoss: UInt16 = 1 << 8
+    /// EternalMonitor4CSP fork: the PC takes raw fingers as input kind 7
+    /// (`FingerRelayMachine`) and decides what they do. The top bit keeps
+    /// clear of the bits upstream hands out from the bottom.
+    static let hostCapFingers: UInt16 = 1 << 15
     var status: HelloStatus
     var acceptedVersion: UInt8
     var clientNonce: UInt32
