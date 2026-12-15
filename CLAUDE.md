@@ -43,6 +43,7 @@
 - `get-ipa.ps1`：.ipa のビルドと取得（`-Ref <ブランチ>`、`-Latest`、`-RunId <id>`）
 - `sync-upstream.ps1`：本家の取り込み（`-DryRun` で変更点だけ確認。push はしない）
 - `check-workflows.ps1`：本家のワークフローが fork で止まっているかの点検（`-Fix` で無効化）
+- `check-secrets.ps1`：push 前の秘密情報チェック（5.2。push の前に必ず実行。`-All` で自分の全 commit）
 
 ## 5. Claude Code への作業ルール
 - 本家の構成とコーディング規約に従う（CONTRIBUTING.md「Make a change」）。周りのコードに合わせ、コメントは「何を」ではなく「なぜ」を書く。テストを同じ変更で足し、タイマーを使うロジックは時計を注入する。

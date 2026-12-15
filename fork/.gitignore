@@ -1,2 +1,5 @@
 # Script logs and downloaded .ipa files. Logs can hold run details; keep them local.
 out/
+
+# Private regexes for check-secrets.ps1 (Apple ID, real email, device names). Never commit.
+private-patterns.txt
