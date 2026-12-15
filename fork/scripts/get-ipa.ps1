@@ -21,7 +21,10 @@ param(
     [switch]$Latest,
     [long]$RunId = 0,
     [string[]]$Runners = @('macos-15', 'macos-15-intel', 'macos-26'),
-    [int]$Attempts = 4,
+    # A run with no runner costs nothing but ~15 minutes, so retry long enough
+    # to cover a night of busy runners (about 6 hours with the delay below).
+    [int]$Attempts = 20,
+    [int]$RetryDelayMinutes = 3,
     [int]$TimeoutMinutes = 120,
     [int]$PollSeconds = 30
 )
@@ -91,7 +94,8 @@ if ($RunId -ne 0 -or $Latest) {
         if ($v.conclusion -eq 'success') { $history += "run $RunId（$runner）: 成功"; break }
         if ($n -lt $Attempts -and (Test-NotAcquired $RunId)) {
             $history += "run $RunId（$runner）: マシンが割り当てられず"
-            Write-Host "マシンが割り当てられませんでした。別のマシンで再実行します（$n/$Attempts）。"
+            Write-Host "$(Get-Date -Format t) マシンが割り当てられませんでした。$RetryDelayMinutes 分後に別のマシンで再実行します（$n/$Attempts）。"
+            Start-Sleep -Seconds ($RetryDelayMinutes * 60)
             continue
         }
         break
