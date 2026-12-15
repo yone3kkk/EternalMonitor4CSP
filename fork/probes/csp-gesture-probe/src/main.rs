@@ -66,6 +66,8 @@ mod win {
         ("touch-tap2", "A: two-finger tap (undo?)"),
         ("touch-tap3", "A: three-finger tap (redo?)"),
         ("touch-1drag", "A: one finger drag (must NOT draw)"),
+        ("touch-1tap", "A: one finger tap"),
+        ("touch-1hold", "A: one finger held still (--hold, default 1200 ms)"),
         ("pen-touch", "A: pen stroke, two-finger pan, pen stroke"),
         ("key-pan", "B: Space + drag (hand tool)"),
         ("key-zoom-drag", "B: Ctrl+Space + drag right (zoom tool)"),
@@ -208,6 +210,17 @@ mod win {
                 c.offset(0.4 * r, 0.0),
             ]),
             "touch-1drag" => touch_gesture(timing, |t| vec![c.offset(1.6 * r * t, 0.0)]),
+            "touch-1tap" => touch_tap(&[c]),
+            // A still finger for --hold (default 1.2 s, longer than Windows'
+            // press-and-hold), to see what CSP binds to a long press.
+            "touch-1hold" => {
+                let hold = if timing.hold.is_zero() {
+                    Duration::from_millis(1200)
+                } else {
+                    timing.hold
+                };
+                touch_hold(c, hold);
+            }
             "pen-touch" => {
                 pen_stroke(c.offset(-r, -0.6 * r), c.offset(r, -0.6 * r));
                 sleep(Duration::from_millis(400));
@@ -414,6 +427,20 @@ mod win {
         } else {
             touch_frame(&device, &all(&end, POINTER_FLAG_UP.0));
         }
+    }
+
+    /// One still finger for `hold`, timed on the clock, so CSP's long-press
+    /// threshold can be bracketed; prints how long the contact really lasted.
+    fn touch_hold(at: Pt, hold: Duration) {
+        let device = touch_device();
+        touch_frame(&device, &[(at, DOWN)]);
+        let landed = std::time::Instant::now();
+        while landed.elapsed() < hold {
+            sleep(FRAME.min(hold.saturating_sub(landed.elapsed())));
+            touch_frame(&device, &[(at, MOVE)]);
+        }
+        touch_frame(&device, &[(at, POINTER_FLAG_UP.0)]);
+        eprintln!("held {} ms", landed.elapsed().as_millis());
     }
 
     fn touch_tap(points: &[Pt]) {
