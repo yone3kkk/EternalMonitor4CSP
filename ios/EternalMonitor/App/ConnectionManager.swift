@@ -483,6 +483,10 @@ final class ConnectionManager: ObservableObject {
     var sessionHasPen: Bool {
         sessionWantsInput && (hostInfo?.hostCaps ?? 0) & HelloAck.hostCapPen != 0
     }
+    /// EternalMonitor4CSP fork: the PC takes raw fingers (`FingerRelayMachine`).
+    var sessionHasFingers: Bool {
+        sessionWantsInput && (hostInfo?.hostCaps ?? 0) & HelloAck.hostCapFingers != 0
+    }
 
     func sendInputs(_ events: [WireInputEvent]) {
         guard sessionWantsInput else { return }

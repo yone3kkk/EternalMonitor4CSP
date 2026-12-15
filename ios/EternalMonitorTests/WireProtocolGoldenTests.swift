@@ -502,6 +502,7 @@ final class WireProtocolGoldenTests: XCTestCase {
     func testMediaSizeVectors() throws {
         XCTAssertEqual(HelloAck.hostCapMediaSize, 0x0080)
         XCTAssertEqual(HelloAck.hostCapKeyframePerLoss, 0x0100)
+        XCTAssertEqual(HelloAck.hostCapFingers, 0x8000)
         XCTAssertEqual(Hello2.featureMediaSize, 0x0040)
         XCTAssertEqual(KeyframeRequest.minMediaDgram, 576)
 
@@ -631,6 +632,20 @@ final class WireProtocolGoldenTests: XCTestCase {
         expected.scrollDy = 12
         XCTAssertEqual(message, .inputEvent(expected))
         XCTAssertEqual(Wire.encodeControl(sessionId: 0x1234_5678, msgSeq: 48, message: message), data)
+    }
+
+    func testFingerInputVector() throws {
+        let data = try vector("input_finger_down")
+        let (_, message) = try XCTUnwrap(Wire.parseControl(data))
+        var expected = WireInputEvent(
+            kind: 7, phase: 0, buttons: 0, eventId: 78,
+            xNorm: 40_000, yNorm: 20_000, clientTimeUs: 1_000_002
+        )
+        expected.pressureX1000 = 215
+        expected.scrollDx = 52
+        expected.keycode = 3
+        XCTAssertEqual(message, .inputEvent(expected))
+        XCTAssertEqual(Wire.encodeControl(sessionId: 0x1234_5678, msgSeq: 49, message: message), data)
     }
 
     // MARK: Hardening

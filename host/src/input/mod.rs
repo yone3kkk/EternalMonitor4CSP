@@ -7,6 +7,7 @@
 //! end-to-end tests instead.
 
 use eternal_wire::v2::control::InputEvent;
+pub mod fingers;
 mod hid;
 pub use hid::hid_to_scancode;
 
@@ -17,6 +18,8 @@ pub use injector::{Injector, InputThread};
 
 #[cfg(windows)]
 pub mod windows_inject;
+#[cfg(windows)]
+mod windows_touch;
 
 #[cfg(any(windows, test))]
 mod pen_contact;
@@ -53,6 +56,9 @@ pub const KIND_SCROLL: u8 = 3;
 pub const KIND_KEY: u8 = 4;
 pub const KIND_TEXT: u8 = 5;
 pub const KIND_HOVER: u8 = 6;
+/// EternalMonitor4CSP fork: a raw finger, for `HOSTCAP_FINGERS` (see
+/// [`fingers`]).
+pub const KIND_FINGER: u8 = 7;
 
 /// Phases (`InputEvent.phase`).
 pub const PHASE_BEGAN: u8 = 0;
@@ -590,6 +596,12 @@ pub struct InputRelay {
     logged_mapping: Option<InputMapping>,
     #[cfg(windows)]
     pen_device: windows_inject::PenDevice,
+    fingers: fingers::FingerMachine,
+    #[cfg(windows)]
+    touch: windows_touch::TouchDevice,
+    /// Off Windows: the touch frames that would have been injected.
+    #[cfg(not(windows))]
+    touch_frames: Vec<Vec<fingers::TouchContact>>,
 }
 
 #[derive(Debug, Default)]
@@ -800,17 +812,73 @@ impl InputRelay {
     /// needs. Waiting for it never blocks the transport.
     pub fn pen_spaced_until(&self) -> Option<std::time::Instant> {
         #[cfg(windows)]
-        {
-            self.pen_device.spaced_until()
-        }
+        let pen = self.pen_device.spaced_until();
         #[cfg(all(test, not(windows)))]
-        {
-            native_pen::with(|device| device.spaced_until()).flatten()
-        }
+        let pen = native_pen::with(|device| device.spaced_until()).flatten();
         #[cfg(all(not(test), not(windows)))]
-        {
-            None
+        let pen = None;
+        // Fingers' timed work (their turn, catching up, a refresh) rides
+        // on the same wake-up.
+        match (pen, self.fingers.due()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
+    }
+
+    /// New finger settings from the settings page reach the machine.
+    fn sync_finger_settings(&mut self, now: std::time::Instant) {
+        let settings = fingers::current();
+        if settings != self.fingers.settings() {
+            let outputs = self.fingers.set_settings(settings, now);
+            self.finger_outputs(outputs);
+        }
+    }
+
+    fn finger_outputs(&mut self, outputs: Vec<fingers::FingerOutput>) {
+        for output in outputs {
+            match output {
+                fingers::FingerOutput::Touch(frame) => {
+                    #[cfg(windows)]
+                    self.touch.inject(&frame);
+                    #[cfg(not(windows))]
+                    self.touch_frames.push(frame);
+                }
+                fingers::FingerOutput::Key(action) => {
+                    // Scan codes of Ctrl, Z and Y, the same on US and JIS
+                    // keyboards.
+                    let key = match action {
+                        fingers::TapAction::Undo => 0x2C,
+                        fingers::TapAction::Redo => 0x15,
+                        fingers::TapAction::None => continue,
+                    };
+                    let (ctrl, key) = ((0x1D, false), (key, false));
+                    self.inject(&[
+                        Injection::KeyDown {
+                            scan: ctrl.0,
+                            extended: ctrl.1,
+                        },
+                        Injection::KeyDown {
+                            scan: key.0,
+                            extended: key.1,
+                        },
+                        Injection::KeyUp {
+                            scan: key.0,
+                            extended: key.1,
+                        },
+                        Injection::KeyUp {
+                            scan: ctrl.0,
+                            extended: ctrl.1,
+                        },
+                    ]);
+                }
+            }
+        }
+    }
+
+    /// Off Windows: the touch frames injected so far, for tests.
+    #[cfg(not(windows))]
+    pub fn take_touch_frames(&mut self) -> Vec<Vec<fingers::TouchContact>> {
+        std::mem::take(&mut self.touch_frames)
     }
 
     pub fn pen_path(&self) -> PenPath {
@@ -839,6 +907,10 @@ impl InputRelay {
 
     /// Release keys/buttons when a session ends, expires, or is superseded.
     pub fn reset(&mut self) {
+        let now = std::time::Instant::now();
+        let cancelled = self.fingers.cancel_all(now);
+        self.finger_outputs(cancelled);
+        self.fingers = fingers::FingerMachine::new(self.fingers.settings());
         let releases = self.held.release();
         // The pen device ends only the pointer Windows holds, natively or on
         // the mouse fallback, and drops samples Windows never received,
@@ -900,6 +972,10 @@ impl InputRelay {
     /// display moved or changed mode since the Pencil last moved. Also sends
     /// frames held back for their spacing.
     pub fn keep_pen_alive(&mut self, output: Option<CaptureGeometry>) {
+        let now = std::time::Instant::now();
+        self.sync_finger_settings(now);
+        let outputs = self.fingers.tick(now);
+        self.finger_outputs(outputs);
         #[cfg(windows)]
         self.pen_device
             .flush(output.or(self.output), std::time::Instant::now());
@@ -966,6 +1042,10 @@ impl InputRelay {
                 self.session = Some((session_id, EventDeduper::default()));
             }
         }
+        if event.kind == KIND_FINGER {
+            self.relay_finger(event, output, late);
+            return;
+        }
         // Pen updates are ordered samples. Replayed or reordered UDP packets
         // must never move a stroke backwards or revive a released contact.
         if event.kind == KIND_PENCIL {
@@ -983,6 +1063,17 @@ impl InputRelay {
         let deduper = &mut self.session.as_mut().expect("just ensured").1;
         if !deduper.accept(event) {
             return;
+        }
+        if event.kind == KIND_PENCIL {
+            // Fingers stop for a pen that comes near, before it draws.
+            let contact = event.input_ver == 1 || event.buttons & 1 != 0;
+            let state = match (event.phase, contact) {
+                (PHASE_BEGAN | PHASE_MOVED, true) => fingers::PenState::Contact,
+                (PHASE_MOVED, false) => fingers::PenState::Hover,
+                _ => fingers::PenState::Away,
+            };
+            let outputs = self.fingers.pen(state, std::time::Instant::now());
+            self.finger_outputs(outputs);
         }
         let screen = current_virtual_screen(output);
         self.log_mapping(session_id, output, screen);
@@ -1048,6 +1139,48 @@ impl InputRelay {
             self.last_pen_input = Some(std::time::Instant::now());
         }
         self.inject(&injections);
+    }
+}
+
+impl InputRelay {
+    /// A raw finger: mapped like the pen, then [`fingers`] decides.
+    fn relay_finger(&mut self, event: &InputEvent, output: CaptureGeometry, late: bool) {
+        let phase = match event.phase {
+            PHASE_BEGAN => fingers::FingerPhase::Began,
+            PHASE_MOVED => fingers::FingerPhase::Moved,
+            PHASE_ENDED => fingers::FingerPhase::Ended,
+            PHASE_CANCELLED => fingers::FingerPhase::Cancelled,
+            _ => return,
+        };
+        // Late input only lets go of what is held.
+        if event.input_ver != 1
+            || (late
+                && matches!(
+                    phase,
+                    fingers::FingerPhase::Began | fingers::FingerPhase::Moved
+                ))
+        {
+            return;
+        }
+        let deduper = &mut self.session.as_mut().expect("relay_event ensured it").1;
+        if !deduper.accept(event) {
+            return;
+        }
+        let screen = current_virtual_screen(output);
+        self.output = Some(output);
+        let (px, py) = norm_to_output_pixel(event.x_norm, event.y_norm, output);
+        let now = std::time::Instant::now();
+        self.sync_finger_settings(now);
+        let outputs = self.fingers.finger(
+            fingers::FingerEvent {
+                id: event.keycode,
+                phase,
+                at: desktop_pixel_to_pointer_location(px, py, screen),
+                radius_pt: f32::from(event.pressure_x1000) / 10.0,
+            },
+            now,
+        );
+        self.finger_outputs(outputs);
     }
 }
 

@@ -391,6 +391,30 @@ fn canonical_vectors() -> Vec<(&'static str, Vec<u8>)> {
                 tilt_y: 0,
             }),
         ),
+        (
+            // Fork: a raw finger for HOSTCAP_FINGERS hosts. Contact 3, major
+            // radius 21.5 pt, tolerance 5.2 pt.
+            "input_finger_down",
+            0x1234_5678,
+            49,
+            ControlMessage::InputEvent(InputEvent {
+                input_ver: 1,
+                kind: 7,
+                phase: 0,
+                buttons: 0,
+                event_id: 78,
+                x_norm: 40_000,
+                y_norm: 20_000,
+                pressure_x1000: 215,
+                scroll_dx: 52,
+                scroll_dy: 0,
+                keycode: 3,
+                modifiers: 0,
+                client_time_us: 1_000_002,
+                tilt_x: 0,
+                tilt_y: 0,
+            }),
+        ),
     ];
 
     for (name, session_id, msg_seq, message) in control {
@@ -919,6 +943,7 @@ fn media_size_vectors_round_trip_and_extend_the_old_bodies() {
     );
     assert_eq!(HOSTCAP_MEDIA_SIZE, 0x0080);
     assert_eq!(HOSTCAP_KEYFRAME_PER_LOSS, 0x0100);
+    assert_eq!(HOSTCAP_FINGERS, 0x8000);
     assert_eq!(FEATURE_MEDIA_SIZE, 0x0040);
     assert_eq!(MIN_MEDIA_DGRAM, 576);
 

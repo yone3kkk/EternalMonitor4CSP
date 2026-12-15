@@ -77,6 +77,10 @@ pub struct SettingsFile {
     /// when the installer's choice applies (see `i18n::resolve`).
     #[serde(default)]
     pub language: Option<String>,
+    /// EternalMonitor4CSP fork: what the iPad's fingers do
+    /// (`input::fingers`).
+    #[serde(default, deserialize_with = "fingers_or_default")]
+    pub fingers: crate::input::fingers::FingerSettings,
 }
 
 fn default_true() -> bool {
@@ -91,6 +95,15 @@ fn orientation_or_landscape<'de, D: serde::Deserializer<'de>>(
 ) -> Result<crate::vdd_settings::Orientation, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(crate::vdd_settings::Orientation::deserialize(value).unwrap_or_default())
+}
+
+/// `fingers` as saved, or the defaults when it doesn't read: like
+/// `vdd_orientation`, a field that fails would reset every setting.
+fn fingers_or_default<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<crate::input::fingers::FingerSettings, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(crate::input::fingers::FingerSettings::deserialize(value).unwrap_or_default())
 }
 
 /// The encoder input on disk. `encoder_input` keeps to the values every
@@ -181,6 +194,7 @@ impl Default for SettingsFile {
             window_drawing: Default::default(),
             gpu_switch: None,
             language: None,
+            fingers: Default::default(),
         }
     }
 }

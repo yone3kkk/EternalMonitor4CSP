@@ -30,6 +30,7 @@ struct TouchRelayView: UIViewRepresentable {
         view.keyboardSupported = connectionManager.sessionHasKeyboard
         view.nativePenSupported = connectionManager.sessionHasPen
         view.drawingMode = connectionManager.sessionDrawingMode
+        view.fingersToHost = connectionManager.sessionDrawingMode && connectionManager.sessionHasFingers
         view.active = active
         view.keyboardVisible = keyboardVisible
         view.updateKeyboardPresentation()
@@ -44,6 +45,11 @@ final class RelayTouchUIView: UIView {
     var keyboardSupported = false
     var nativePenSupported = false
     var drawingMode = false
+    /// Fork: in drawing mode, fingers go to the PC raw instead of being
+    /// ignored, for a PC that takes them.
+    var fingersToHost = false {
+        didSet { if oldValue && !fingersToHost { onEvents?(fingers.cancelAll(timeUs: ControlChannel.clientNowUs())) } }
+    }
     var keyboardVisible = false
     var active = true { didSet { if !active && oldValue { cancelInput(); resignFirstResponder(); keyboardInput.resignFirstResponder() } } }
     override var canBecomeFirstResponder: Bool { active }
@@ -62,6 +68,7 @@ final class RelayTouchUIView: UIView {
 
     private var machine = TouchRelayMachine()
     private var pencil = PencilRelayMachine()
+    private var fingers = FingerRelayMachine<ObjectIdentifier>()
     private var pencilTouch: UITouch?
     private var ignoredTouches = Set<UITouch>()
     private var inputBounds = CGSize.zero
@@ -255,7 +262,8 @@ final class RelayTouchUIView: UIView {
     @objc private func cancelInput() {
         holdTimer?.cancel()
         holdTimer = nil
-        onEvents?(keyboard.cancel() + pointer.ended(at: nil) + pencil.cancel())
+        onEvents?(keyboard.cancel() + pointer.ended(at: nil) + pencil.cancel()
+            + fingers.cancelAll(timeUs: ControlChannel.clientNowUs()))
         pencilTouch = nil
         ignoredTouches.removeAll()
         // Cancel active touch edges without toggling the HUD.
@@ -278,7 +286,8 @@ final class RelayTouchUIView: UIView {
         holdTimer = nil
         // Keep tracking a cancelled tip until it lifts: its samples send
         // nothing more, and palms that land meanwhile are still rejected.
-        onEvents?(pointer.ended(at: nil) + pencil.cancel())
+        onEvents?(pointer.ended(at: nil) + pencil.cancel()
+            + fingers.cancelAll(timeUs: ControlChannel.clientNowUs()))
         run(machine.threeFingerTap(timeUs: ControlChannel.clientNowUs()).filter {
             if case .toggleHUD = $0 { return false }; return true
         })
@@ -380,6 +389,16 @@ final class RelayTouchUIView: UIView {
         }
         for touch in touches {
             if touch.type == .pencil && (nativePenSupported || drawingMode) { continue }
+            if fingersToHost && touch.type == .direct {
+                // The PC decides what this finger does; the mouse-style
+                // machine and its three-finger HUD tap never see it.
+                if let point = fingerPoint(touch, clamp: false) {
+                    onEvents?(fingers.began(ObjectIdentifier(touch), at: point, radius: touch.majorRadius,
+                        tolerance: touch.majorRadiusTolerance, timeUs: now))
+                }
+                ignoredTouches.insert(touch)
+                continue
+            }
             if touch.type != .indirectPointer && (drawingMode || pencilTouch != nil || ignoredTouches.contains(touch)) {
                 ignoredTouches.insert(touch)
                 continue
@@ -419,6 +438,15 @@ final class RelayTouchUIView: UIView {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard active else { return }
+        if !fingers.isEmpty {
+            let now = ControlChannel.clientNowUs()
+            let events = touches.filter { $0.type == .direct }.flatMap { touch -> [WireInputEvent] in
+                guard let point = fingerPoint(touch, clamp: true) else { return [] }
+                return fingers.moved(ObjectIdentifier(touch), at: point, radius: touch.majorRadius,
+                    tolerance: touch.majorRadiusTolerance, timeUs: now)
+            }
+            if !events.isEmpty { onEvents?(events) }
+        }
         if let pencilTouch, touches.contains(pencilTouch) {
             let samples = event?.coalescedTouches(for: pencilTouch) ?? [pencilTouch]
             let events = samples.compactMap { pencilReading($0, clamp: true) }.flatMap { pencil.moved($0) }
@@ -461,6 +489,14 @@ final class RelayTouchUIView: UIView {
             onEvents?(pencil.ended(pencilReading(pencilTouch, clamp: true), cancelled: cancelled))
             self.pencilTouch = nil
         }
+        if !fingers.isEmpty {
+            let events = touches.filter { $0.type == .direct }.flatMap { touch in
+                fingers.ended(ObjectIdentifier(touch), at: fingerPoint(touch, clamp: true),
+                    radius: touch.majorRadius, tolerance: touch.majorRadiusTolerance,
+                    cancelled: cancelled, timeUs: now)
+            }
+            if !events.isEmpty { onEvents?(events) }
+        }
         for touch in touches {
             if ignoredTouches.remove(touch) != nil { continue }
             if touch.type == .pencil && (nativePenSupported || drawingMode) { continue }
@@ -477,6 +513,19 @@ final class RelayTouchUIView: UIView {
             holdTimer = nil
             hudTapFired = false
         }
+    }
+
+    /// A finger's point on the picture; a contact that wanders off it stays
+    /// at the edge.
+    private func fingerPoint(_ touch: UITouch, clamp: Bool) -> TouchRelayMachine.Point? {
+        var location = touch.location(in: self)
+        if clamp {
+            let rect = mapper.visibleRect
+            guard rect.width > 0, rect.height > 0 else { return nil }
+            location.x = min(rect.maxX, max(rect.minX, location.x))
+            location.y = min(rect.maxY, max(rect.minY, location.y))
+        }
+        return point(location)
     }
 
     private func pencilReading(_ touch: UITouch, clamp: Bool = false) -> PencilReading? {

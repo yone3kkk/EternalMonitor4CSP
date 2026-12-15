@@ -23,6 +23,7 @@ mod driver_wait;
 mod feedback_panel;
 mod fonts;
 mod icons;
+mod page_fingers;
 mod page_performance;
 mod page_settings;
 mod page_stream;
@@ -599,6 +600,7 @@ impl AnalyzerApp {
             stream_audio: self.control.shared.audio_enabled.load(Ordering::SeqCst),
             vdd_match_resolution: self.settings_vdd_match,
             vdd_orientation: self.settings_vdd_orientation,
+            fingers: crate::input::fingers::current(),
             start_on_boot: self.settings_start_on_boot,
             require_pairing: pairing.required,
             auth_token_hex: crate::pairing::token_hex(&pairing.token()),

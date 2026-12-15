@@ -311,6 +311,12 @@ impl ConfigSource for SharedConfigSource<'_> {
                 0
             }
             | usb
+            // Fork: fingers become Windows touch (`input::fingers`).
+            | if cfg!(windows) {
+                eternal_wire::v2::control::HOSTCAP_FINGERS
+            } else {
+                0
+            }
             | if crate::audio::codec_available() {
                 eternal_wire::v2::control::HOSTCAP_AUDIO
             } else {
