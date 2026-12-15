@@ -1,10 +1,22 @@
 # Fork-only (EternalMonitor4CSP): builds an unsigned .ipa for sideloading with
-# SideStore, which re-signs it on the iPad with a free Apple ID. Manual runs
-# only, so pushes never spend macOS minutes. Not intended for upstream.
+# AltStore Classic, which re-signs it with a free Apple ID through AltServer on
+# Windows. Manual runs only, so pushes never spend macOS minutes. Not intended
+# for upstream.
 name: iPad unsigned IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        # Hosted macOS arm64 runners are sometimes never assigned ("not
+        # acquired"); another image lets fork/scripts/get-ipa.ps1 retry.
+        description: macOS runner image
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-15-intel
+          - macos-26
 
 permissions:
   contents: read
@@ -16,13 +28,23 @@ concurrency:
 jobs:
   build:
     name: Build unsigned IPA
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 45
-    env:
-      # Same Xcode as upstream's Release archive (testflight.yml).
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
+      - name: Select Xcode
+        # Prefer upstream's Release Xcode (testflight.yml); other images may
+        # ship a different 26.x, which builds the same app.
+        run: |
+          XCODE=/Applications/Xcode_26.3.app
+          if [ ! -d "$XCODE" ]; then
+            XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          fi
+          if [ -z "$XCODE" ]; then
+            echo "No Xcode 26 on this image:"; ls -d /Applications/Xcode*.app; exit 1
+          fi
+          echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
+          echo "Using $XCODE on ${{ runner.arch }}"
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Generate Xcode project

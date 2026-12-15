@@ -1,0 +1,2 @@
+# Script logs and downloaded .ipa files. Logs can hold run details; keep them local.
+out/
