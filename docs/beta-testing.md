@@ -32,6 +32,30 @@ back to Stable by running the Stable installer over it.
   `docs/latest.json`, else that release's next patch. It sorts below `0.3.4`,
   so Beta users get the next Stable release from the normal update prompt, and
   Stable users are never offered a Beta build.
+- **Updates on Beta:** a Beta build also reads the `beta` release below and
+  offers the newer of that Beta and the next Stable release, with the same
+  banner, popup and helper as a Stable update. Beta updates are signed and
+  verified against a public key pinned in the app: the release must carry
+  `beta-manifest.txt` and its Ed25519 signature `beta-manifest.sig`, and the
+  manifest's version, SHA-256 and size must match the release body
+  `nightly.py` writes, GitHub's digest of the installer and the downloaded
+  file. The nightly does not sign; until a build is signed, Beta installs are
+  offered no Beta. After a nightly publishes, open its run (Actions, Beta
+  builds) and copy **Installer SHA-256** and **Version** from the Publish
+  job's summary, "Beta build to sign": the hash the Windows installer job
+  computed for the build it scanned, which Publish checks against the file
+  it uploads. Then run
+  `scripts/sign_beta_manifest.py --sha256 <hash> --version <version>` with
+  the signing key on stdin. It refuses a release that names another
+  installer or version, checks the release's parts agree, signs, checks the
+  signature with the pinned key, uploads both files and verifies them;
+  `--verify-only` checks what is published. A signed Beta older than one an
+  install has already seen is refused, so taking a bad Beta back means
+  signing a newer build, not re-signing an older one.
+  A new Beta is announced at most once a day, never during a stream. Settings, General, **Get Beta updates** (shown only on a
+  Beta build) turns this off. Taking a Stable release leaves the Beta channel.
+  Betas built before this arrived can't update themselves, so their testers
+  install one newer Beta by hand.
 - **On GitHub:** each build is a pre-release tagged `beta-<YYYYMMDD>-<sha>`,
   titled like "EternalMonitor 0.3.4 beta (Oct 30, 2026)". The newest 7 are
   kept. The pre-release `beta` always holds the newest, so this link never
@@ -57,11 +81,11 @@ https://testflight.apple.com/join/ppc9QfXc
 ### Current setup
 
 The App Store Connect app and CI signing credentials are configured for
-`sidebandstudio/EternalMonitor`. iPad v0.3.3, build 364, is the current update.
+`sidebandstudio/EternalMonitor`. iPad v0.3.6, build 1074, is the current update.
 Apple approved it for external testing. It belongs to `FriendsExternal`, whose
 public link and automatic tester notification are enabled. The current Windows installer is
-[v0.3.3](https://github.com/sidebandstudio/EternalMonitor/releases/tag/v0.3.3),
-which works with this build. iPad 0.3.3 is not on TestFlight yet.
+[v0.3.6](https://github.com/sidebandstudio/EternalMonitor/releases/tag/v0.3.6),
+which works with this build.
 
 Build 166 was the previous 0.3.1 release. It does not include the Apple Pencil
 placement fix, Fill or in-app updates. Verify App Store Connect's external build
@@ -223,9 +247,9 @@ for people you want inside the developer account.
 
 Two links:
 
-- The v0.3.3 Windows installer from the release page or
+- The v0.3.6 Windows installer from the release page or
   eternalmonitor.dev/download.html.
-- The TestFlight public link for iPad v0.3.3, build 364, which Apple approved
+- The TestFlight public link for iPad v0.3.6, build 1074, which Apple approved
   for external testing.
 
 Tell them where feedback goes: the form at

@@ -476,7 +476,12 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
 }
 
 /// Mutually exclusive options in one pill-shaped control.
-pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+pub fn segmented<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    value: &mut T,
+    options: &[(T, &str)],
+) -> bool {
     let font = FontId::new(13.0, medium());
     let galleys: Vec<_> = options
         .iter()
@@ -501,9 +506,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
     );
 
     let mut changed = false;
-    let base_id = ui
-        .id()
-        .with(("segmented", outer.min.x as i32, outer.min.y as i32));
+    let base_id = ui.make_persistent_id(("segmented", id));
     let rects: Vec<Rect> = (0..options.len())
         .map(|i| {
             Rect::from_min_size(
@@ -528,10 +531,17 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
     }
     // The selected pill slides to the chosen segment.
     if let Some(selected) = options.iter().position(|(option, _)| *value == *option) {
-        let x =
-            ui.ctx()
-                .animate_value_with_time(base_id.with("pill"), rects[selected].left(), 0.16);
-        let pill = Rect::from_min_size(pos2(x, rects[selected].top()), rects[selected].size());
+        let sliding_index = ui
+            .ctx()
+            .animate_value_with_time(base_id.with("pill"), selected as f32, 0.16)
+            .clamp(0.0, (options.len() - 1) as f32);
+        let pill = Rect::from_min_size(
+            pos2(
+                outer.left() + pad + segment_width * sliding_index,
+                rects[selected].top(),
+            ),
+            rects[selected].size(),
+        );
         ui.painter().rect(
             pill,
             7.0,
@@ -902,12 +912,29 @@ pub fn banner(
     actions_width: f32,
     actions: impl FnOnce(&mut Ui),
 ) {
+    if color == WARNING || color == DANGER {
+        note_warning(ui.ctx());
+    }
     let shown = appear(ui, ui.id().with(("banner", title)), 0.28);
     ui.add_space((1.0 - shown) * 6.0);
     ui.scope(|ui| {
         ui.set_opacity(shown);
         banner_frame(ui, color, icon, title, body, actions_width, actions);
     });
+}
+
+/// A warning or error banner (WARNING or DANGER): something stops the app
+/// working or staying current. Remember that this pass drew one.
+fn note_warning(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("warning-shown"), pass));
+}
+
+/// Whether this pass drew a warning or error [`banner`] so far. Accent
+/// banners (update news, the feedback ask) are not counted.
+pub fn warning_shown(ctx: &egui::Context) -> bool {
+    let pass = ctx.data(|d| d.get_temp::<u64>(egui::Id::new("warning-shown")));
+    pass == Some(ctx.cumulative_pass_nr())
 }
 
 fn banner_frame(

@@ -444,7 +444,7 @@ impl Drop for UploadGuard {
     }
 }
 pub fn record(line: &str) {
-    if enabled() {
+    if enabled() && automatically_uploaded(line) {
         if let Some(sender) = SENDER.get() {
             if sender
                 .try_send(Queued::Line(queued(capped(line), &redact::NAMES.read())))
@@ -454,6 +454,14 @@ pub fn record(line: &str) {
             }
         }
     }
+}
+
+fn automatically_uploaded(line: &str) -> bool {
+    session_summary(line).is_some()
+        || level(line) != "info"
+        || line
+            .split_once(' ')
+            .is_some_and(|(_, rest)| rest.trim_start() == "INFO EternalMonitor shutting down")
 }
 /// `line` as the queue keeps it: redacted with the device names known now,
 /// so a name the registry lets go later stays out of it. A session summary
@@ -559,12 +567,10 @@ fn identity(directory: &Path) -> std::io::Result<(String, String)> {
 /// Lines drained at shutdown keep their level: an error logged just before
 /// exit is usually the one that explains the exit.
 fn level(line: &str) -> &'static str {
-    if line.contains(" ERROR ") {
-        "error"
-    } else if line.contains(" WARN ") {
-        "warning"
-    } else {
-        "info"
+    match line.split_ascii_whitespace().nth(1) {
+        Some("ERROR") => "error",
+        Some("WARN") => "warning",
+        _ => "info",
     }
 }
 /// The message of a session summary line (`crate::diagnostics::session_summary`):
@@ -825,6 +831,32 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routine_logs_stay_local_and_support_reports_upload() {
+        for (line, upload) in [
+            ("2026-10-21T03:04:31Z  INFO Receiver report fps=60", false),
+            (
+                "2026-10-21T03:04:31Z  INFO Connected to ERROR display",
+                false,
+            ),
+            (
+                "2026-10-21T03:04:31Z  INFO session_summary v=1 role=pc",
+                true,
+            ),
+            (
+                "2026-10-21T03:04:31Z  INFO EternalMonitor shutting down",
+                true,
+            ),
+            (
+                "2026-10-21T03:04:31Z  WARN Desktop duplication access lost",
+                true,
+            ),
+            ("2026-10-21T03:04:31Z ERROR Capture loop exited", true),
+        ] {
+            assert_eq!(automatically_uploaded(line), upload, "{line}");
+        }
+    }
     #[test]
     fn events_keep_their_level_on_every_path() {
         let [warn, error, info] = [
@@ -1861,6 +1893,47 @@ mod tests {
         );
         let stamped = format!("2026-10-29T17:46:01.000000Z  INFO {line}");
         assert_eq!(event_with(&stamped, "info", &names).message, stamped);
+    }
+
+    /// The Windows Firewall line uploads byte for byte, even when the PC or
+    /// user is named like one of its tokens; the same names elsewhere go.
+    #[test]
+    fn the_firewall_line_is_never_redacted() {
+        let names = redact::Names::new(Some(r"C:\Users\blocked"), Some("blocked"), Some("public"));
+        let profiles = |bit| crate::firewall::Profile {
+            bit,
+            on: true,
+            block_all_inbound: false,
+        };
+        let exe = std::path::Path::new(r"C:\Program Files\EternalMonitor\EternalMonitor-host.exe");
+        let report = crate::firewall::judge(
+            &[
+                profiles(crate::firewall::PRIVATE),
+                profiles(crate::firewall::PUBLIC),
+            ],
+            &[
+                crate::firewall::Rule::unscoped(
+                    &exe.to_string_lossy().to_lowercase(),
+                    false,
+                    crate::firewall::PUBLIC,
+                ),
+                crate::firewall::Rule::unscoped("", false, crate::firewall::PRIVATE),
+            ],
+            exe,
+            9876,
+            true,
+            |_| None,
+        );
+        let stamped = format!("2026-11-06T02:04:08.196847Z  WARN {}", report.summary());
+        assert!(
+            stamped.contains("private:blocked_all_programs public:blocked")
+                && stamped.contains("all_programs_block_rules=1"),
+            "{stamped}"
+        );
+        assert_eq!(event_with(&stamped, "warn", &names).message, stamped);
+        let named = "2026-11-06T02:04:08.196847Z  INFO Signed in as blocked on public";
+        let uploaded = event_with(named, "info", &names).message;
+        assert!(!uploaded.contains(" blocked on public"), "{uploaded}");
     }
 
     /// Names that are also the summary's own tokens leave it byte for byte,
