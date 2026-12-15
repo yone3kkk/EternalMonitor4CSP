@@ -42,7 +42,7 @@ mod win {
         KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_ABSOLUTE,
         MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK,
         MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_CONTROL, VK_SHIFT,
-        VK_SPACE, VK_Y, VK_Z,
+        VK_E, VK_SPACE, VK_Y, VK_Z,
     };
     use windows::Win32::UI::Input::Pointer::{
         InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_DOWN, POINTER_FLAG_FIRSTBUTTON,
@@ -75,6 +75,9 @@ mod win {
         ("key-rotate", "B: Shift+Space + drag in an arc (rotate)"),
         ("key-undo", "B: Ctrl+Z"),
         ("key-redo", "B: Ctrl+Y"),
+        ("hold-e", "Pencil double tap idea: pen line, E held + pen stroke across it, E up + pen line"),
+        ("hold-e-undo", "as hold-e, plus Ctrl+Z while E is still held"),
+        ("tap-e", "E down for --hold ms then up, then a pen line (erases = eraser stayed)"),
     ];
 
     #[derive(Clone, Copy)]
@@ -250,6 +253,44 @@ mod win {
             }),
             "key-undo" => with_keys(&[VK_CONTROL, VK_Z], || {}),
             "key-redo" => with_keys(&[VK_CONTROL, VK_Y], || {}),
+            // The double-tap toggle holds E for as long as the eraser should
+            // stay, then lets go; CSP is expected to switch back on release.
+            // Top line: drawn before. Vertical stroke: during the hold (a gap
+            // in the top line means the eraser). Bottom line: after release
+            // (a line means the earlier tool came back).
+            "hold-e" | "hold-e-undo" => {
+                pen_stroke(c.offset(-r, -0.6 * r), c.offset(r, -0.6 * r));
+                sleep(Duration::from_millis(400));
+                send(&[key(VK_E, false)]);
+                let held = HeldKeys(&[VK_E]);
+                let hold = if timing.hold.is_zero() {
+                    Duration::from_millis(1500)
+                } else {
+                    timing.hold
+                };
+                sleep(hold);
+                pen_stroke(c.offset(0.0, -r), c.offset(0.0, -0.2 * r));
+                sleep(Duration::from_millis(400));
+                if scenario == "hold-e-undo" {
+                    with_keys(&[VK_CONTROL, VK_Z], || {});
+                    sleep(Duration::from_millis(400));
+                    pen_stroke(c.offset(0.4 * r, -r), c.offset(0.4 * r, -0.2 * r));
+                    sleep(Duration::from_millis(400));
+                }
+                drop(held);
+                sleep(Duration::from_millis(400));
+                pen_stroke(c.offset(-r, 0.6 * r), c.offset(r, 0.6 * r));
+            }
+            // Finds how long E must be held for CSP to switch back on release
+            // rather than keep the eraser. A line is drawn first and the test
+            // stroke crosses it: if it vanishes, the eraser stayed.
+            "tap-e" => {
+                pen_stroke(c.offset(-r, 0.0), c.offset(r, 0.0));
+                sleep(Duration::from_millis(400));
+                with_keys(&[VK_E], || sleep(timing.hold));
+                sleep(Duration::from_millis(400));
+                pen_stroke(c.offset(0.0, -0.5 * r), c.offset(0.0, 0.5 * r));
+            }
             _ => unreachable!(),
         }
         if let Some(w) = watcher {
