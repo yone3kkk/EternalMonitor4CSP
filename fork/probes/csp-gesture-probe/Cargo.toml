@@ -1,0 +1,28 @@
+# Fork-only prototype (phase 1). Kept out of the main workspace so it builds
+# without the host's FFmpeg SDK; see src/main.rs for usage.
+[package]
+name = "csp-gesture-probe"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# An empty table stops Cargo from treating this as a member of the repo's workspace.
+[workspace]
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.58"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    # DXGI_OUTPUT_DESC carries an HMONITOR, so IDXGIOutput::GetDesc needs Gdi.
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_Pointer",
+    "Win32_UI_WindowsAndMessaging",
+]
