@@ -44,10 +44,11 @@
 - `sync-upstream.ps1`：本家の取り込み（`-DryRun` で変更点だけ確認。push はしない）
 - `check-workflows.ps1`：本家のワークフローが fork で止まっているかの点検（`-Fix` で無効化）
 - `check-secrets.ps1`：push 前の秘密情報チェック（5.2。push の前に必ず実行。`-All` で自分の全 commit）
+- `check-host.ps1`：ホストを含む Rust の点検（fmt・clippy・test。MSVC・FFmpeg・libclang 18 の環境を読み込んでから実行。`-Only <fmt|clippy|test>`、`-Build` でリリースビルドも）。この機械で既知の失敗は失敗扱いにしない
 
 ## 5. Claude Code への作業ルール
 - 本家の構成とコーディング規約に従う（CONTRIBUTING.md「Make a change」）。周りのコードに合わせ、コメントは「何を」ではなく「なぜ」を書く。テストを同じ変更で足し、タイマーを使うロジックは時計を注入する。
-- Rust の変更後は次を Windows で通す：
+- Rust の変更後は次を Windows で通す（`fork/scripts/check-host.ps1` がまとめて実行する）：
   ```bash
   cargo fmt --all --check
   cargo clippy --workspace --all-targets --locked -- -D warnings
