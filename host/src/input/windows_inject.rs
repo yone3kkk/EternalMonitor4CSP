@@ -3,7 +3,7 @@
 use std::sync::{Mutex, PoisonError};
 
 use tracing::{debug, warn};
-use windows::Win32::Foundation::{ERROR_NOT_READY, POINT, RECT};
+use windows::Win32::Foundation::{ERROR_NOT_READY, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Controls::{
     CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
@@ -28,8 +28,9 @@ use windows::Win32::UI::Input::Pointer::{
     POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_PEN_INFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowTextW,
-    GetWindowThreadProcessId, PEN_MASK_PRESSURE, PEN_MASK_TILT_X, PEN_MASK_TILT_Y, PT_PEN,
+    GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow, GetShellWindow,
+    GetSystemMetrics, GetWindowTextW, GetWindowThreadProcessId, SetForegroundWindow,
+    WindowFromPoint, GA_ROOTOWNER, PEN_MASK_PRESSURE, PEN_MASK_TILT_X, PEN_MASK_TILT_Y, PT_PEN,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
@@ -257,6 +258,67 @@ pub fn virtual_screen() -> VirtualScreen {
             height: GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1) as u32,
         }
     }
+}
+
+/// EternalMonitor4CSP fork: the application window under a desktop pixel,
+/// as its root owner so a floating palette counts as its app's main window.
+/// `None` over the desktop or the taskbar, where an undo key would undo a
+/// file operation in Explorer.
+pub fn app_window_at(x: i32, y: i32) -> Option<isize> {
+    unsafe {
+        let window = WindowFromPoint(POINT { x, y });
+        if window.is_invalid() {
+            return None;
+        }
+        let root = GetAncestor(window, GA_ROOTOWNER);
+        if root.is_invalid() || root == GetShellWindow() {
+            return None;
+        }
+        let mut class = [0u16; 64];
+        let length = GetClassNameW(root, &mut class).max(0) as usize;
+        let class = String::from_utf16_lossy(&class[..length]);
+        if matches!(
+            class.as_str(),
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+        ) {
+            return None;
+        }
+        Some(root.0 as isize)
+    }
+}
+
+/// EternalMonitor4CSP fork: the foreground window's root owner, comparable
+/// with [`app_window_at`].
+pub fn foreground_app_window() -> Option<isize> {
+    unsafe {
+        let window = GetForegroundWindow();
+        if window.is_invalid() {
+            return None;
+        }
+        let root = GetAncestor(window, GA_ROOTOWNER);
+        (!root.is_invalid()).then_some(root.0 as isize)
+    }
+}
+
+/// EternalMonitor4CSP fork: bring an [`app_window_at`] window to the front.
+/// Windows refuses `SetForegroundWindow` to a background process, as the
+/// host is (device test, 2026-12-16), unless it shares the foreground
+/// thread's input state. So it joins that thread's input for the call,
+/// which sends the foreground app nothing (a synthetic Alt press would open
+/// its menu). True only if the window is in front afterwards.
+pub fn activate_app_window(window: isize) -> bool {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    unsafe {
+        let ours = GetCurrentThreadId();
+        let theirs = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let joined =
+            theirs != 0 && theirs != ours && AttachThreadInput(ours, theirs, true).as_bool();
+        let _ = SetForegroundWindow(HWND(window as *mut _));
+        if joined {
+            let _ = AttachThreadInput(ours, theirs, false);
+        }
+    }
+    foreground_app_window() == Some(window)
 }
 
 fn keyboard_input(scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {

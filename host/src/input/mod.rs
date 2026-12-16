@@ -9,6 +9,7 @@
 use eternal_wire::v2::control::InputEvent;
 pub mod fingers;
 mod hid;
+mod measure;
 pub use hid::hid_to_scancode;
 
 mod injector;
@@ -256,6 +257,78 @@ impl EventDeduper {
             // Moves are idempotent-ish; duplicates are harmless.
             _ => true,
         }
+    }
+}
+
+/// EternalMonitor4CSP fork: how many lifted fingers [`FingerEdges`]
+/// remembers. The iPad numbers each contact anew, so only a replay looks
+/// back, and only over the last few edges.
+const LIFTED_FINGERS: usize = 32;
+
+/// Drops a finger's replayed press that arrives after its release. Edges go
+/// twice and Wi-Fi reorders them; [`EventDeduper`] only remembers the last
+/// [`RECENT_EDGE_IDS`] edges, so with several fingers a press's second copy
+/// can come through after the release and leave a finger Windows never
+/// sees lifted (review, 2026-12-16).
+#[derive(Debug, Default)]
+struct FingerEdges {
+    /// Contact id and the `event_id` of its release, oldest first.
+    lifted: std::collections::VecDeque<(u16, u32)>,
+}
+
+impl FingerEdges {
+    fn accept(&mut self, id: u16, phase: fingers::FingerPhase, event_id: u32) -> bool {
+        let released = self
+            .lifted
+            .iter()
+            .find(|(lifted, _)| *lifted == id)
+            .map(|&(_, at)| at);
+        match phase {
+            fingers::FingerPhase::Began | fingers::FingerPhase::Moved => {
+                // Older than the release: a replay or a straggler.
+                if released.is_some_and(|at| event_id.wrapping_sub(at) as i32 <= 0) {
+                    return false;
+                }
+                // Newer: the iPad's 16-bit id came round to a new contact.
+                if released.is_some() && phase == fingers::FingerPhase::Began {
+                    self.lifted.retain(|(lifted, _)| *lifted != id);
+                }
+                true
+            }
+            fingers::FingerPhase::Ended | fingers::FingerPhase::Cancelled => {
+                if released.is_some() {
+                    return false;
+                }
+                if self.lifted.len() == LIFTED_FINGERS {
+                    self.lifted.pop_front();
+                }
+                self.lifted.push_back((id, event_id));
+                true
+            }
+        }
+    }
+}
+
+/// EternalMonitor4CSP fork: what a finger tap's Ctrl+Z / Ctrl+Y needs.
+/// Keys land in the foreground window, which need not be the one under the
+/// fingers: after a click in a browser on the main monitor, a tap on the
+/// iPad undid in the browser (device test, 2026-12-16).
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TapFocus {
+    Send,
+    /// Bring this window to the front first; send only if that worked.
+    Activate(isize),
+    /// Nothing to aim at (the desktop, the taskbar): send nothing.
+    Skip,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn tap_focus(under: Option<isize>, foreground: Option<isize>) -> TapFocus {
+    match under {
+        None => TapFocus::Skip,
+        Some(window) if foreground == Some(window) => TapFocus::Send,
+        Some(window) => TapFocus::Activate(window),
     }
 }
 
@@ -597,6 +670,14 @@ pub struct InputRelay {
     #[cfg(windows)]
     pen_device: windows_inject::PenDevice,
     fingers: fingers::FingerMachine,
+    /// Which finger edges are stale (see [`FingerEdges`]).
+    finger_edges: FingerEdges,
+    /// Measurements for device tests (see [`measure`]).
+    stroke_start: measure::StrokeStart,
+    finger_sizes: measure::FingerSizes,
+    /// The desktop pixel of the last finger, where a tap's keys aim.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    last_finger_px: Option<(i32, i32)>,
     #[cfg(windows)]
     touch: windows_touch::TouchDevice,
     /// Off Windows: the touch frames that would have been injected.
@@ -851,6 +932,10 @@ impl InputRelay {
                         fingers::TapAction::Redo => 0x15,
                         fingers::TapAction::None => continue,
                     };
+                    #[cfg(windows)]
+                    if !self.focus_for_tap() {
+                        continue;
+                    }
                     let (ctrl, key) = ((0x1D, false), (key, false));
                     self.inject(&[
                         Injection::KeyDown {
@@ -871,6 +956,29 @@ impl InputRelay {
                         },
                     ]);
                 }
+            }
+        }
+    }
+
+    /// Keys go to Windows' foreground window, so a tap's keys first make
+    /// sure that is the window under the fingers.
+    #[cfg(windows)]
+    fn focus_for_tap(&self) -> bool {
+        let under = self
+            .last_finger_px
+            .and_then(|(x, y)| windows_inject::app_window_at(x, y));
+        match tap_focus(under, windows_inject::foreground_app_window()) {
+            TapFocus::Send => true,
+            TapFocus::Skip => {
+                tracing::info!("Finger tap: no application window under the fingers, no key sent");
+                false
+            }
+            TapFocus::Activate(window) => {
+                let activated = windows_inject::activate_app_window(window);
+                if !activated {
+                    tracing::warn!("Finger tap: Windows kept another window in front, no key sent");
+                }
+                activated
             }
         }
     }
@@ -926,6 +1034,8 @@ impl InputRelay {
         self.inject(&releases);
         self.dropped = DroppedPresses::default();
         self.session = None;
+        self.finger_edges = FingerEdges::default();
+        self.last_finger_px = None;
         self.pen_sequence = None;
         self.last_pen_input = None;
         self.logged_mapping = None;
@@ -1074,6 +1184,15 @@ impl InputRelay {
             };
             let outputs = self.fingers.pen(state, std::time::Instant::now());
             self.finger_outputs(outputs);
+            if measure::enabled() {
+                let touching = state == fingers::PenState::Contact;
+                if let Some(samples) =
+                    self.stroke_start
+                        .sample(touching, event.pressure_x1000, event.client_time_us)
+                {
+                    tracing::info!(%samples, "Measure: pen stroke start (ms:pressure 0-1000)");
+                }
+            }
         }
         let screen = current_virtual_screen(output);
         self.log_mapping(session_id, output, screen);
@@ -1166,9 +1285,33 @@ impl InputRelay {
         if !deduper.accept(event) {
             return;
         }
+        if !self
+            .finger_edges
+            .accept(event.keycode, phase, event.event_id)
+        {
+            return;
+        }
         let screen = current_virtual_screen(output);
         self.output = Some(output);
         let (px, py) = norm_to_output_pixel(event.x_norm, event.y_norm, output);
+        self.last_finger_px = Some((px, py));
+        if measure::enabled() {
+            let radius_pt = f32::from(event.pressure_x1000) / 10.0;
+            let ended = matches!(
+                phase,
+                fingers::FingerPhase::Ended | fingers::FingerPhase::Cancelled
+            );
+            if let Some((first, largest)) =
+                self.finger_sizes.sample(event.keycode, ended, radius_pt)
+            {
+                tracing::info!(
+                    first_pt = first,
+                    largest_pt = largest,
+                    palm_pt = self.fingers.settings().palm_radius_pt,
+                    "Measure: finger size"
+                );
+            }
+        }
         let now = std::time::Instant::now();
         self.sync_finger_settings(now);
         let outputs = self.fingers.finger(
@@ -2350,5 +2493,56 @@ mod tests {
                 "replayed after session reset: {replayed:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_finger_press_replayed_after_its_release_is_dropped() {
+        use fingers::FingerPhase::{Began, Ended, Moved};
+        let mut edges = FingerEdges::default();
+        assert!(edges.accept(1, Began, 10));
+        assert!(edges.accept(1, Moved, 11));
+        assert!(edges.accept(1, Ended, 12));
+        // The press's second copy and a late move, after the release.
+        assert!(!edges.accept(1, Began, 10));
+        assert!(!edges.accept(1, Moved, 11));
+        // The release's own second copy.
+        assert!(!edges.accept(1, Ended, 12));
+        // Other contacts are untouched.
+        assert!(edges.accept(2, Began, 13));
+    }
+
+    #[test]
+    fn a_finger_id_that_comes_round_again_is_a_new_contact() {
+        use fingers::FingerPhase::{Began, Ended};
+        let mut edges = FingerEdges::default();
+        assert!(edges.accept(7, Began, u32::MAX - 1));
+        assert!(edges.accept(7, Ended, u32::MAX));
+        // Newer across the event_id wrap: the iPad reused the 16-bit id.
+        assert!(edges.accept(7, Began, 3));
+        assert!(edges.accept(7, Ended, 4));
+        assert!(!edges.accept(7, Began, 3));
+    }
+
+    #[test]
+    fn lifted_fingers_are_remembered_up_to_a_bound() {
+        use fingers::FingerPhase::{Began, Ended};
+        let mut edges = FingerEdges::default();
+        for id in 0..(LIFTED_FINGERS as u16 + 8) {
+            let at = u32::from(id) * 2;
+            assert!(edges.accept(id, Began, at));
+            assert!(edges.accept(id, Ended, at + 1));
+        }
+        assert_eq!(edges.lifted.len(), LIFTED_FINGERS);
+        assert!(!edges.accept(LIFTED_FINGERS as u16 + 7, Began, 0));
+    }
+
+    #[test]
+    fn a_tap_aims_its_keys_at_the_window_under_the_fingers() {
+        assert_eq!(tap_focus(Some(5), Some(5)), TapFocus::Send);
+        // A browser clicked on the main monitor is in front.
+        assert_eq!(tap_focus(Some(5), Some(9)), TapFocus::Activate(5));
+        assert_eq!(tap_focus(Some(5), None), TapFocus::Activate(5));
+        // Over the desktop or the taskbar: no undo in Explorer.
+        assert_eq!(tap_focus(None, Some(9)), TapFocus::Skip);
     }
 }

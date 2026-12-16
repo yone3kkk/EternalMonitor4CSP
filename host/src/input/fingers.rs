@@ -52,7 +52,8 @@ pub enum TapAction {
 pub struct FingerSettings {
     pub mode: FingerMode,
     /// In Canvas mode, a contact whose major radius (iPad points) exceeds
-    /// this is a palm.
+    /// this is a palm. 80 by default: on an iPad Pro, 30 took ordinary
+    /// fingers for palms (device test, 2026-12-16).
     pub palm_radius_pt: f32,
     /// Whether a finger alone reaches Windows (CSP then decides what one
     /// finger does). Off, fingers start only as a pair.
@@ -77,7 +78,7 @@ impl Default for FingerSettings {
     fn default() -> Self {
         Self {
             mode: FingerMode::Canvas,
-            palm_radius_pt: 30.0,
+            palm_radius_pt: 80.0,
             single_finger: false,
             two_finger_tap: TapAction::Undo,
             three_finger_tap: TapAction::Redo,
@@ -989,7 +990,7 @@ mod tests {
         let clock = Clock::new();
         let mut m = FingerMachine::default();
         let palm = FingerEvent {
-            radius_pt: 45.0,
+            radius_pt: 95.0,
             ..ev(9, Began, 500, 500)
         };
         assert!(m.finger(palm, clock.at(0)).is_empty());
@@ -1014,7 +1015,7 @@ mod tests {
         m.finger(ev(2, Began, 300, 100), clock.at(0));
         m.finger(ev(1, Moved, 200, 100), clock.at(30));
         let grown = FingerEvent {
-            radius_pt: 50.0,
+            radius_pt: 100.0,
             ..ev(2, Moved, 300, 120)
         };
         let out = m.finger(grown, clock.at(40));
