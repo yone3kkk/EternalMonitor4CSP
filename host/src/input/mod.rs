@@ -7,6 +7,8 @@
 //! end-to-end tests instead.
 
 use eternal_wire::v2::control::InputEvent;
+#[cfg(any(windows, test))]
+mod cursor_return;
 pub mod fingers;
 mod hid;
 mod measure;
@@ -1026,6 +1028,8 @@ impl InputRelay {
         #[cfg(windows)]
         let releases: Vec<_> = {
             self.pen_device.reset(std::time::Instant::now());
+            // A pen cut off near the iPad sends no leave of its own.
+            cursor_return::pen(false);
             releases
                 .into_iter()
                 .filter(|injection| !matches!(injection, Injection::Pen(_)))
@@ -1182,6 +1186,8 @@ impl InputRelay {
                 (PHASE_MOVED, false) => fingers::PenState::Hover,
                 _ => fingers::PenState::Away,
             };
+            #[cfg(windows)]
+            cursor_return::pen(state != fingers::PenState::Away);
             let outputs = self.fingers.pen(state, std::time::Instant::now());
             self.finger_outputs(outputs);
             if measure::enabled() {
