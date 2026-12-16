@@ -103,6 +103,9 @@ final class RelayKeyboardInputView: UIView, UIKeyInput {
         ])
         let keys: [(String, String, UInt16)] = [
             ("Esc", "Escape", 0x29), ("Tab", "Tab", 0x2b),
+            // Shift is here, not only on the iPad keyboard, so Windows chords
+            // such as Win+Shift+arrow (move a window to another monitor) work.
+            ("Shift", "Shift", 0xe1),
             ("Ctrl", "Control", 0xe0), ("Alt", "Alt", 0xe2), ("Win", "Windows", 0xe3),
             ("←", "Left arrow", 0x50), ("↑", "Up arrow", 0x52),
             ("↓", "Down arrow", 0x51), ("→", "Right arrow", 0x4f),
