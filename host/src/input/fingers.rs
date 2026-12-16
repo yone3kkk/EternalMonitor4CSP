@@ -72,6 +72,10 @@ pub struct FingerSettings {
     /// `tap_slop_px`, are a tap.
     pub tap_ms: u32,
     pub tap_slop_px: u32,
+    /// Not the fingers' but kept with the fork's other input settings: the
+    /// first real mouse move after the pen puts the cursor back where it
+    /// was before the pen (`input::cursor_return`).
+    pub return_cursor_after_pen: bool,
 }
 
 impl Default for FingerSettings {
@@ -87,6 +91,7 @@ impl Default for FingerSettings {
             ease_ramp_ms: 150,
             tap_ms: 250,
             tap_slop_px: 24,
+            return_cursor_after_pen: true,
         }
     }
 }

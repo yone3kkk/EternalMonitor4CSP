@@ -15,7 +15,7 @@ impl AnalyzerApp {
     pub(super) fn fingers_section(&mut self, ui: &mut Ui) {
         let before = fingers::current();
         let mut s = before;
-        widgets::section_label(ui, "指（EternalMonitor4CSP）");
+        widgets::section_label(ui, "指とペン（EternalMonitor4CSP）");
         widgets::list_card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             widgets::setting_row(
@@ -107,6 +107,20 @@ impl AnalyzerApp {
                 "px",
             );
             s.tap_slop_px = slop.round() as u32;
+            widgets::divider(ui);
+            widgets::setting_row(
+                ui,
+                "ペンのあとマウスを元の位置に戻す",
+                "ペンが iPad に近づいたときのカーソルの位置を覚え、ペンのあとで手元のマウスを最初に動かしたとき、カーソルをその位置へ戻す。戻すのは最初の1回だけで、そのあとはマウスで iPad の画面も操作できる。",
+                64.0,
+                |ui| {
+                    widgets::toggle(
+                        ui,
+                        &mut s.return_cursor_after_pen,
+                        "ペンのあとマウスを元の位置に戻す",
+                    );
+                },
+            );
             widgets::divider(ui);
             widgets::setting_row(
                 ui,
