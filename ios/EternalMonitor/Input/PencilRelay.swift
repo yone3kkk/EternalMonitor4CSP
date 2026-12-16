@@ -13,10 +13,7 @@ struct PencilReading {
     init(point: TouchRelayMachine.Point, force: CGFloat, maximumForce: CGFloat,
          altitude: CGFloat, azimuth: CGFloat, timeUs: UInt64) {
         self.point = point
-        // A device without a pressure sensor still draws at a fixed pressure.
-        let normalized = maximumForce.isFinite && maximumForce > 0 && force.isFinite
-            ? min(1, max(0, force / maximumForce)) : 0.5
-        pressure = UInt16((normalized * 1000).rounded())
+        pressure = Self.pressure(force: force, maximumForce: maximumForce)
         // UIKit's azimuth is already in this view's coordinate system. Project
         // the shaft onto XZ/YZ planes, matching Windows' signed tilt axes.
         if altitude.isFinite && azimuth.isFinite {
@@ -30,6 +27,14 @@ struct PencilReading {
             tiltY = 0
         }
         self.timeUs = timeUs
+    }
+
+    /// Force as the wire's 0-1000 pressure.
+    static func pressure(force: CGFloat, maximumForce: CGFloat) -> UInt16 {
+        // A device without a pressure sensor still draws at a fixed pressure.
+        let normalized = maximumForce.isFinite && maximumForce > 0 && force.isFinite
+            ? min(1, max(0, force / maximumForce)) : 0.5
+        return UInt16((normalized * 1000).rounded())
     }
 
     func event(phase: UInt8, contact: Bool) -> WireInputEvent {

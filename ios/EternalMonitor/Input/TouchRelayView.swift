@@ -68,6 +68,9 @@ final class RelayTouchUIView: UIView {
 
     private var machine = TouchRelayMachine()
     private var pencil = PencilRelayMachine()
+    /// EternalMonitor4CSP fork: Pencil samples waiting for their measured force.
+    private var forceHold = PencilForceHold()
+    private var forceTimer: DispatchWorkItem?
     private var fingers = FingerRelayMachine<ObjectIdentifier>()
     private var pencilTouch: UITouch?
     private var ignoredTouches = Set<UITouch>()
@@ -262,7 +265,7 @@ final class RelayTouchUIView: UIView {
     @objc private func cancelInput() {
         holdTimer?.cancel()
         holdTimer = nil
-        onEvents?(keyboard.cancel() + pointer.ended(at: nil) + pencil.cancel()
+        onEvents?(keyboard.cancel() + pointer.ended(at: nil) + forceHold.flush() + pencil.cancel()
             + fingers.cancelAll(timeUs: ControlChannel.clientNowUs()))
         pencilTouch = nil
         ignoredTouches.removeAll()
@@ -286,7 +289,7 @@ final class RelayTouchUIView: UIView {
         holdTimer = nil
         // Keep tracking a cancelled tip until it lifts: its samples send
         // nothing more, and palms that land meanwhile are still rejected.
-        onEvents?(pointer.ended(at: nil) + pencil.cancel()
+        onEvents?(pointer.ended(at: nil) + forceHold.flush() + pencil.cancel()
             + fingers.cancelAll(timeUs: ControlChannel.clientNowUs()))
         run(machine.threeFingerTap(timeUs: ControlChannel.clientNowUs()).filter {
             if case .toggleHUD = $0 { return false }; return true
@@ -383,7 +386,8 @@ final class RelayTouchUIView: UIView {
                 machine = TouchRelayMachine()
                 machine.videoPixelSize = videoSize
                 ignoredTouches.formUnion(event?.allTouches?.filter { $0.type != .pencil } ?? [])
-                onEvents?(pointer.ended(at: nil) + pencil.began(reading))
+                onEvents?(pointer.ended(at: nil))
+                sendPencil(pencil.began(reading), from: touch)
                 pencilTouch = touch
             }
         }
@@ -449,8 +453,9 @@ final class RelayTouchUIView: UIView {
         }
         if let pencilTouch, touches.contains(pencilTouch) {
             let samples = event?.coalescedTouches(for: pencilTouch) ?? [pencilTouch]
-            let events = samples.compactMap { pencilReading($0, clamp: true) }.flatMap { pencil.moved($0) }
-            onEvents?(events)
+            for sample in samples {
+                if let reading = pencilReading(sample, clamp: true) { sendPencil(pencil.moved(reading), from: sample) }
+            }
             return
         }
         guard !pencil.isDown, let touch = touches.first(where: {
@@ -484,9 +489,12 @@ final class RelayTouchUIView: UIView {
         if let pencilTouch, touches.contains(pencilTouch) {
             if !cancelled {
                 let samples = event?.coalescedTouches(for: pencilTouch) ?? []
-                onEvents?(samples.compactMap { pencilReading($0, clamp: true) }.flatMap { pencil.moved($0) })
+                for sample in samples {
+                    if let reading = pencilReading(sample, clamp: true) { sendPencil(pencil.moved(reading), from: sample) }
+                }
             }
-            onEvents?(pencil.ended(pencilReading(pencilTouch, clamp: true), cancelled: cancelled))
+            // The end waits behind samples still held for their force.
+            sendPencil(pencil.ended(pencilReading(pencilTouch, clamp: true), cancelled: cancelled), from: nil)
             self.pencilTouch = nil
         }
         if !fingers.isEmpty {
@@ -513,6 +521,42 @@ final class RelayTouchUIView: UIView {
             holdTimer = nil
             hudTapFired = false
         }
+    }
+
+    /// EternalMonitor4CSP fork: sends a Pencil sample's events, or holds them
+    /// (and what follows) while iPadOS still estimates its force.
+    private func sendPencil(_ events: [WireInputEvent], from touch: UITouch?) {
+        let pending = touch.flatMap { touch in
+            touch.estimatedPropertiesExpectingUpdates.contains(.force) ? touch.estimationUpdateIndex?.intValue : nil
+        }
+        releasePencil(forceHold.push(events, pending: pending, nowUs: ControlChannel.clientNowUs()))
+    }
+
+    private func releasePencil(_ events: [WireInputEvent]) {
+        if !events.isEmpty { onEvents?(events) }
+        forceTimer?.cancel()
+        forceTimer = nil
+        guard let due = forceHold.dueUs else { return }
+        let now = ControlChannel.clientNowUs()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.releasePencil(self.forceHold.release(nowUs: ControlChannel.clientNowUs()))
+        }
+        forceTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(due > now ? due - now : 0) / 1_000_000, execute: work)
+    }
+
+    override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {
+        let now = ControlChannel.clientNowUs()
+        var events: [WireInputEvent] = []
+        for touch in touches where touch.type == .pencil {
+            guard let index = touch.estimationUpdateIndex?.intValue,
+                  !touch.estimatedPropertiesExpectingUpdates.contains(.force) else { continue }
+            events += forceHold.update(index: index,
+                pressure: PencilReading.pressure(force: touch.force, maximumForce: touch.maximumPossibleForce),
+                nowUs: now)
+        }
+        releasePencil(events)
     }
 
     /// A finger's point on the picture; a contact that wanders off it stays
@@ -545,11 +589,12 @@ final class RelayTouchUIView: UIView {
     @objc private func pencilHovered(_ gesture: UIHoverGestureRecognizer) {
         guard active, nativePenSupported, !pencil.isDown else { return }
         if (gesture.state == .began || gesture.state == .changed), let point = point(gesture.location(in: self)) {
-            onEvents?(pencil.hover(PencilReading(point: point, force: 0, maximumForce: 1,
+            // Behind a stroke end still held for its samples' force.
+            sendPencil(pencil.hover(PencilReading(point: point, force: 0, maximumForce: 1,
                 altitude: gesture.altitudeAngle, azimuth: gesture.azimuthAngle(in: self),
-                timeUs: ControlChannel.clientNowUs())))
+                timeUs: ControlChannel.clientNowUs())), from: nil)
         } else {
-            onEvents?(pencil.hover(nil))
+            sendPencil(pencil.hover(nil), from: nil)
         }
     }
 }
