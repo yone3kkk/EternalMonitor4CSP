@@ -48,16 +48,12 @@
 - `check-workflows.ps1`：本家のワークフローが fork で止まっているかの点検（`-Fix` で無効化）
 - `check-secrets.ps1`：push 前の秘密情報チェック（5.2。push の前に必ず実行。`-All` で自分の全 commit）
 - `check-host.ps1`：ホストを含む Rust の点検（fmt・clippy・test。MSVC・FFmpeg・libclang 18 の環境を読み込んでから実行。`-Only <fmt|clippy|test>`、`-Build` でリリースビルドも）。この機械で既知の失敗は失敗扱いにしない
+- `check-swift.ps1`：iPad アプリのうち UIKit に依存しない Swift をこの機械でビルドし、XCTest を実行する（対象のファイルはスクリプト内の一覧。新しい純粋なロジックを足したら一覧にも足す）
 
 ## 5. Claude Code への作業ルール
 - 本家の構成とコーディング規約に従う（CONTRIBUTING.md「Make a change」）。周りのコードに合わせ、コメントは「何を」ではなく「なぜ」を書く。テストを同じ変更で足し、タイマーを使うロジックは時計を注入する。
-- Rust の変更後は次を Windows で通す（`fork/scripts/check-host.ps1` がまとめて実行する）：
-  ```bash
-  cargo fmt --all --check
-  cargo clippy --workspace --all-targets --locked -- -D warnings
-  cargo test --workspace --locked
-  ```
-- Windows では iOS アプリをビルドできない。Swift の変更は小さく保ち、送る前に慎重に見直して、Actions のビルド回数を減らす。
+- Rust の変更後は `fork/scripts/check-host.ps1` を Windows で通す（fmt・clippy・test を CI と同じ引数で実行する）。
+- Windows では iOS アプリをビルドできない。判定などのロジックは UIKit に依存しない形で書いて `fork/scripts/check-swift.ps1` で確かめ、UIKit とつなぐ部分は小さく保ち、送る前に慎重に見直して、Actions のビルド回数を減らす。
 - 本家へ出せそうな変更は、fork 固有の変更と混ぜずに単独の commit にする。クリスタ専用の決め打ちは設定や初期値に閉じ込め、コードの名前は汎用にする（方針は `docs/decisions.md` の 2026-12-17「本家へ出す機能は…」）。
 - commit と push はオーナーの指示があるまでしない。`main` には機能のコードを入れず、作業ブランチ（例：`feature/palm-rejection`）で進める。
 - 大きな設計判断は `docs/decisions.md` の「Fork decisions」節に、理由とともに記録する。
