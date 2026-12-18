@@ -538,3 +538,12 @@ Rejected: 推定値のあいだは弱い筆圧で送ること（遅れは増え�
 - 設定の置き場所（本家流なら iPad アプリの設定画面になりそうで、CLAUDE.md 5.3 の「切り替えはホスト側」と食い違う）は、本家へ出すときに決める。
 
 Rejected: 最初から Swift で作ること（試行錯誤のたびに Actions のビルドが要り、遅すぎる）。ホストだけで作り、本家へは出さないこと（オーナーは本家への提案を望んでいる）。
+
+### 2026-12-19 UIKit に依存しない Swift は、この機械でビルドとテストができる
+
+- 確かめた結果：Windows 用 Swift 6.4.4（winget の `Swift.Toolchain`）で、本家の `ios/EternalMonitor/Input/` の純粋なロジック（`PencilForceHold`・`FingerRelay`・`PencilRelay`・`TouchRelay`・`KeyboardRelay`・`PointerRelay`）と `Network/WireProtocol.swift` を、本家のファイルを変えずにビルドでき、本家の XCTest 4本（33件）がすべて通った。
+- やり方（`fork/scripts/check-swift.ps1` がまとめて行う）：ファイルを SwiftPM のパッケージにコピーし、Windows にない `CoreGraphics` の代わりに、同じ名前で `@_exported import Foundation` だけを持つ代用モジュールを置く（Windows の Foundation が `CGFloat`・`CGPoint` などを持つ）。VS BuildTools の開発者シェルと環境変数 `SDKROOT` が要る。`swift build` / `swift test` は `--build-system native` を付ける（既定のビルドシステムは C ヘッダー `stdlib.h` を見つけられず失敗する）。
+- 決めたこと：フェーズ1.6 の iPad 側の判定（ダブルタップ・スクイーズを何として送るかなど）は、`UIPencilInteraction` から受け取る薄い部分と、UIKit に依存しない状態機械に分け、状態機械はこの機械でテストしてから Actions に送る。
+- 限界：UIKit を使うテスト（`PencilRelayTests` の `UITouch` を使う部分、`KeyboardCollapseTests`）や、UIKit とつなぐ部分は、今までどおり Actions と実機でしか確かめられない。
+
+Rejected: 本家のファイルに `#if canImport(CoreGraphics)` を足すこと（本家のファイルを fork の都合で変えたくない。代用モジュールで足りる）。
