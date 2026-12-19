@@ -31,6 +31,7 @@ struct TouchRelayView: UIViewRepresentable {
         view.nativePenSupported = connectionManager.sessionHasPen
         view.drawingMode = connectionManager.sessionDrawingMode
         view.fingersToHost = connectionManager.sessionDrawingMode && connectionManager.sessionHasFingers
+        view.penRollToHost = connectionManager.sessionHasPenRoll
         view.active = active
         view.keyboardVisible = keyboardVisible
         view.updateKeyboardPresentation()
@@ -50,6 +51,8 @@ final class RelayTouchUIView: UIView {
     var fingersToHost = false {
         didSet { if oldValue && !fingersToHost { onEvents?(fingers.cancelAll(timeUs: ControlChannel.clientNowUs())) } }
     }
+    /// Fork: pen samples carry the barrel roll (Apple Pencil Pro).
+    var penRollToHost = false
     var keyboardVisible = false
     var active = true { didSet { if !active && oldValue { cancelInput(); resignFirstResponder(); keyboardInput.resignFirstResponder() } } }
     override var canBecomeFirstResponder: Bool { active }
@@ -581,17 +584,21 @@ final class RelayTouchUIView: UIView {
             location.y = min(rect.maxY, max(rect.minY, location.y))
         }
         guard let point = point(location) else { return nil }
+        var roll: CGFloat?
+        if #available(iOS 17.5, *), penRollToHost { roll = touch.rollAngle }
         return PencilReading(point: point, force: touch.force, maximumForce: touch.maximumPossibleForce,
-            altitude: touch.altitudeAngle, azimuth: touch.azimuthAngle(in: self),
+            altitude: touch.altitudeAngle, azimuth: touch.azimuthAngle(in: self), roll: roll,
             timeUs: UInt64(max(0, touch.timestamp) * 1_000_000))
     }
 
     @objc private func pencilHovered(_ gesture: UIHoverGestureRecognizer) {
         guard active, nativePenSupported, !pencil.isDown else { return }
         if (gesture.state == .began || gesture.state == .changed), let point = point(gesture.location(in: self)) {
+            var roll: CGFloat?
+            if #available(iOS 17.5, *), penRollToHost { roll = gesture.rollAngle }
             // Behind a stroke end still held for its samples' force.
             sendPencil(pencil.hover(PencilReading(point: point, force: 0, maximumForce: 1,
-                altitude: gesture.altitudeAngle, azimuth: gesture.azimuthAngle(in: self),
+                altitude: gesture.altitudeAngle, azimuth: gesture.azimuthAngle(in: self), roll: roll,
                 timeUs: ControlChannel.clientNowUs())), from: nil)
         } else {
             sendPencil(pencil.hover(nil), from: nil)

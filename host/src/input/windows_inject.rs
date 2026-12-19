@@ -30,8 +30,9 @@ use windows::Win32::UI::Input::Pointer::{
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow, GetShellWindow,
     GetSystemMetrics, GetWindowTextW, GetWindowThreadProcessId, SetForegroundWindow,
-    WindowFromPoint, GA_ROOTOWNER, PEN_MASK_PRESSURE, PEN_MASK_TILT_X, PEN_MASK_TILT_Y, PT_PEN,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    WindowFromPoint, GA_ROOTOWNER, PEN_MASK_PRESSURE, PEN_MASK_ROTATION, PEN_MASK_TILT_X,
+    PEN_MASK_TILT_Y, PT_PEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN,
 };
 
 use super::pen_contact::{
@@ -179,8 +180,14 @@ fn inject_frame(
                     ptPixelLocation: POINT { x, y },
                     ..Default::default()
                 },
-                penMask: PEN_MASK_PRESSURE | PEN_MASK_TILT_X | PEN_MASK_TILT_Y,
+                // Rotation only when the iPad sent a roll (Apple Pencil Pro):
+                // without the mask, apps keep their own default.
+                penMask: PEN_MASK_PRESSURE
+                    | PEN_MASK_TILT_X
+                    | PEN_MASK_TILT_Y
+                    | pointer.rotation.map_or(0, |_| PEN_MASK_ROTATION),
                 pressure: pointer.pressure,
+                rotation: pointer.rotation.unwrap_or(0),
                 tiltX: pointer.tilt_x,
                 tiltY: pointer.tilt_y,
                 ..Default::default()

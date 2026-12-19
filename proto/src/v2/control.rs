@@ -95,6 +95,11 @@ pub const HOSTCAP_KEYFRAME_PER_LOSS: u16 = 1 << 8;
 /// of a point; `scroll_dx` that radius' tolerance in tenths of a point;
 /// phases are began, moved, ended and cancelled.
 pub const HOSTCAP_FINGERS: u16 = 1 << 15;
+/// EternalMonitor4CSP fork: the host takes input_ver 3 pencil samples,
+/// input_ver 2 plus [`InputEvent::roll_deg_x10`] (Apple Pencil Pro barrel
+/// roll), and injects the roll as the pen's rotation. An older host drops
+/// input_ver 3 events whole, so iPads send it only to a host with the bit.
+pub const HOSTCAP_PEN_ROLL: u16 = 1 << 13;
 /// The smallest media datagram an iPad may ask for: the IPv4 minimum
 /// reassembly size, also the smallest packet size the PC's own setting takes.
 pub const MIN_MEDIA_DGRAM: u16 = 576;
@@ -489,6 +494,9 @@ pub struct InputEvent {
     /// input_ver 2 appends signed degrees, positive right / toward the user.
     pub tilt_x: i16,
     pub tilt_y: i16,
+    /// input_ver 3 (fork, [`HOSTCAP_PEN_ROLL`]) appends the barrel roll in
+    /// tenths of a degree, 0..3600, after the tilt.
+    pub roll_deg_x10: u16,
 }
 
 /// [`Identify`] and [`Identity`] layout version.
@@ -545,6 +553,7 @@ pub fn identity_message(nonce: &[u8; 16], port: u16, addresses: &[[u8; 4]]) -> V
 
 pub const INPUT_EVENT_SIZE: usize = 30;
 pub const PEN_INPUT_EVENT_SIZE: usize = INPUT_EVENT_SIZE + 4;
+pub const PEN_ROLL_INPUT_EVENT_SIZE: usize = PEN_INPUT_EVENT_SIZE + 2;
 
 /// The pointer messages' body layout version.
 pub const POINTER_VERSION: u8 = 1;
@@ -838,9 +847,12 @@ pub fn encode_control(session_id: u32, msg_seq: u32, message: &ControlMessage) -
             body.push(e.modifiers);
             body.push(0); // reserved
             body.extend_from_slice(&e.client_time_us.to_le_bytes());
-            if e.input_ver == 2 {
+            if e.input_ver >= 2 {
                 body.extend_from_slice(&e.tilt_x.to_le_bytes());
                 body.extend_from_slice(&e.tilt_y.to_le_bytes());
+            }
+            if e.input_ver >= 3 {
+                body.extend_from_slice(&e.roll_deg_x10.to_le_bytes());
             }
         }
         ControlMessage::PointerShape(c) => {
@@ -1083,8 +1095,9 @@ pub fn parse_control(datagram: &[u8]) -> Result<(ControlHeader, ControlMessage),
                     m
                 },
                 client_time_us: r.u64()?,
-                tilt_x: if input_ver == 2 { r.i16()? } else { 0 },
-                tilt_y: if input_ver == 2 { r.i16()? } else { 0 },
+                tilt_x: if input_ver >= 2 { r.i16()? } else { 0 },
+                tilt_y: if input_ver >= 2 { r.i16()? } else { 0 },
+                roll_deg_x10: if input_ver >= 3 { r.u16()? } else { 0 },
             })
         }
         PacketType::PointerShape => {
@@ -1484,6 +1497,7 @@ mod tests {
                 client_time_us: 1_000_001,
                 tilt_x: 0,
                 tilt_y: 0,
+                roll_deg_x10: 0,
             }),
             ControlMessage::PointerShape(PointerShapeChunk {
                 shape_id: 7,

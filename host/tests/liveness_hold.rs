@@ -235,6 +235,7 @@ impl Ipad {
             client_time_us: self.clock_us(),
             tilt_x: 0,
             tilt_y: 0,
+            roll_deg_x10: 0,
         }));
     }
 

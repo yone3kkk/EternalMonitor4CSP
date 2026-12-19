@@ -8,11 +8,15 @@ struct PencilReading {
     var pressure: UInt16
     var tiltX: Int16
     var tiltY: Int16
+    /// Fork: barrel roll for a PC that reads it (`hostCapPenRoll`), as the
+    /// wire's tenths of a degree. Its presence makes the event input_ver 3.
+    var rollDegX10: UInt16?
     var timeUs: UInt64
 
     init(point: TouchRelayMachine.Point, force: CGFloat, maximumForce: CGFloat,
-         altitude: CGFloat, azimuth: CGFloat, timeUs: UInt64) {
+         altitude: CGFloat, azimuth: CGFloat, roll: CGFloat? = nil, timeUs: UInt64) {
         self.point = point
+        rollDegX10 = roll.flatMap { penRollDegX10(radians: Double($0)) }
         pressure = Self.pressure(force: force, maximumForce: maximumForce)
         // UIKit's azimuth is already in this view's coordinate system. Project
         // the shaft onto XZ/YZ planes, matching Windows' signed tilt axes.
@@ -38,11 +42,20 @@ struct PencilReading {
     }
 
     func event(phase: UInt8, contact: Bool) -> WireInputEvent {
-        WireInputEvent(inputVer: 2, kind: 1, phase: phase, buttons: contact ? 1 : 0,
+        WireInputEvent(inputVer: rollDegX10 == nil ? 2 : 3, kind: 1, phase: phase, buttons: contact ? 1 : 0,
             eventId: 0, xNorm: point.x, yNorm: point.y,
             pressureX1000: contact && phase < 2 ? pressure : 0,
-            clientTimeUs: timeUs, tiltX: tiltX, tiltY: tiltY)
+            clientTimeUs: timeUs, tiltX: tiltX, tiltY: tiltY, rollDegX10: rollDegX10 ?? 0)
     }
+}
+
+/// EternalMonitor4CSP fork: UIKit's barrel roll in radians as the wire's
+/// tenths of a degree, 0..<3600 clockwise.
+func penRollDegX10(radians: Double) -> UInt16? {
+    guard radians.isFinite else { return nil }
+    let tenths = (radians * 1800 / .pi).rounded()
+    let wrapped = tenths.truncatingRemainder(dividingBy: 3600)
+    return UInt16(wrapped < 0 ? wrapped + 3600 : wrapped) % 3600
 }
 
 /// Independent from finger gestures, which must never end a Pencil stroke.

@@ -143,6 +143,7 @@ fn canonical_vectors() -> Vec<(&'static str, Vec<u8>)> {
                     client_time_us: 123456789,
                     tilt_x: 0,
                     tilt_y: 0,
+                    roll_deg_x10: 0,
                 }),
             ),
         ));
@@ -174,6 +175,7 @@ fn canonical_vectors() -> Vec<(&'static str, Vec<u8>)> {
                     client_time_us: 123456789,
                     tilt_x: -37,
                     tilt_y: 62,
+                    roll_deg_x10: 0,
                 }),
             ),
         ));
@@ -389,6 +391,7 @@ fn canonical_vectors() -> Vec<(&'static str, Vec<u8>)> {
                 client_time_us: 1_000_001,
                 tilt_x: 0,
                 tilt_y: 0,
+                roll_deg_x10: 0,
             }),
         ),
         (
@@ -413,6 +416,32 @@ fn canonical_vectors() -> Vec<(&'static str, Vec<u8>)> {
                 client_time_us: 1_000_002,
                 tilt_x: 0,
                 tilt_y: 0,
+                roll_deg_x10: 0,
+            }),
+        ),
+        (
+            // Fork: input_ver 3, a pen sample with the Apple Pencil Pro's
+            // barrel roll (HOSTCAP_PEN_ROLL), 123.4 degrees.
+            "input_pen_roll",
+            0x1234_5678,
+            50,
+            ControlMessage::InputEvent(InputEvent {
+                input_ver: 3,
+                kind: 1,
+                phase: 1,
+                buttons: 1,
+                event_id: 44,
+                x_norm: 30_000,
+                y_norm: 20_000,
+                pressure_x1000: 500,
+                scroll_dx: 0,
+                scroll_dy: 0,
+                keycode: 0,
+                modifiers: 0,
+                client_time_us: 123_456_790,
+                tilt_x: -37,
+                tilt_y: 62,
+                roll_deg_x10: 1234,
             }),
         ),
     ];

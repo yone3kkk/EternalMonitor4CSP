@@ -145,6 +145,9 @@ pub struct PenSample {
     pub pressure: u32,
     pub tilt_x: i32,
     pub tilt_y: i32,
+    /// Barrel roll in whole degrees, 0..360, from an input_ver 3 sample;
+    /// `None` leaves the rotation out of the injected frame.
+    pub rotation: Option<u32>,
 }
 
 /// Map a wire-normalized point (0..65535 over the displayed video, which the
@@ -334,13 +337,19 @@ fn tap_focus(under: Option<isize>, foreground: Option<isize>) -> TapFocus {
     }
 }
 
+/// Windows' `POINTER_PEN_INFO::rotation`: whole degrees clockwise, 0..=359,
+/// from the wire's tenths (the iPad sends them in that direction already).
+fn pen_rotation(roll_deg_x10: u16) -> u32 {
+    ((u32::from(roll_deg_x10) + 5) / 10) % 360
+}
+
 /// Resolve one wire event into zero or more injections.
 pub fn resolve(
     event: &InputEvent,
     output: CaptureGeometry,
     screen: VirtualScreen,
 ) -> Vec<Injection> {
-    if event.input_ver != 1 && !(event.input_ver == 2 && event.kind == KIND_PENCIL) {
+    if event.input_ver != 1 && !(matches!(event.input_ver, 2 | 3) && event.kind == KIND_PENCIL) {
         return Vec::new();
     }
     let (px, py) = norm_to_output_pixel(event.x_norm, event.y_norm, output);
@@ -371,6 +380,7 @@ pub fn resolve(
                 },
                 tilt_x: i32::from(event.tilt_x.clamp(-90, 90)),
                 tilt_y: i32::from(event.tilt_y.clamp(-90, 90)),
+                rotation: (event.input_ver >= 3).then(|| pen_rotation(event.roll_deg_x10)),
             })]
         }
         KIND_TOUCH | KIND_MOUSE_ABS => {
@@ -1163,7 +1173,7 @@ impl InputRelay {
         // Pen updates are ordered samples. Replayed or reordered UDP packets
         // must never move a stroke backwards or revive a released contact.
         if event.kind == KIND_PENCIL {
-            if !matches!(event.input_ver, 1 | 2) || event.phase > PHASE_CANCELLED {
+            if !matches!(event.input_ver, 1..=3) || event.phase > PHASE_CANCELLED {
                 return;
             }
             if self
@@ -1378,6 +1388,7 @@ mod tests {
             client_time_us: 0,
             tilt_x: 0,
             tilt_y: 0,
+            roll_deg_x10: 0,
         }
     }
 
@@ -1527,6 +1538,7 @@ mod tests {
                 pressure: 768,
                 tilt_x: -37,
                 tilt_y: 62,
+                rotation: None,
             })]
         );
         e.phase = PHASE_MOVED;
@@ -2423,6 +2435,7 @@ mod tests {
             pressure,
             tilt_x: 0,
             tilt_y: 0,
+            rotation: None,
         };
         // Desktop (3739, 819) before the move, (-1181, 819) after it, which
         // is (1179, 819) on the virtual screen that now starts at -2360.
