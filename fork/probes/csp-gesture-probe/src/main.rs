@@ -50,7 +50,7 @@ mod win {
         POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_PEN_INFO, POINTER_TOUCH_INFO,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetSystemMetrics, PEN_MASK_PRESSURE, PEN_MASK_ROTATION, PT_PEN, PT_TOUCH,
+        GetCursorPos, GetSystemMetrics, PEN_MASK_PRESSURE, PEN_MASK_ROTATION, PEN_MASK_TILT_X, PEN_MASK_TILT_Y, PT_PEN, PT_TOUCH,
         SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
         SM_YVIRTUALSCREEN, TOUCH_MASK_CONTACTAREA, TOUCH_MASK_PRESSURE,
     };
@@ -79,6 +79,7 @@ mod win {
         ("hold-e-undo", "as hold-e, plus Ctrl+Z while E is still held"),
         ("tap-e", "E down for --hold ms then up, then a pen line (erases = eraser stayed)"),
         ("pen-roll", "Pencil roll idea: five pen lines at barrel roll 0/45/90/135/180 deg, thickness measured"),
+        ("pen-tilt", "Five pen lines tilted 45 deg toward 0/45/90/135/180 deg (right, then clockwise), thickness measured"),
     ];
 
     #[derive(Clone, Copy)]
@@ -108,6 +109,7 @@ mod win {
         let mut delay = 5u64;
         let mut size = 150.0f64;
         let mut at: Option<(f64, f64)> = None;
+        let mut px: Option<(i32, i32)> = None;
         let mut timing = Timing::default();
         let mut watch = false;
         let mut label = String::new();
@@ -117,6 +119,13 @@ mod win {
                 "--size" => size = args.next().and_then(|v| v.parse().ok()).unwrap_or(size),
                 // Fractions of the primary monitor, e.g. 0.75,0.5: for runs driven
                 // by a tool that moves the cursor away after positioning it.
+                // Desktop pixels, for a canvas on a monitor other than the main one.
+                "--px" => {
+                    px = args.next().and_then(|v| {
+                        let (x, y) = v.split_once(',')?;
+                        Some((x.parse().ok()?, y.parse().ok()?))
+                    })
+                }
                 "--at" => {
                     at = args.next().and_then(|v| {
                         let (x, y) = v.split_once(',')?;
@@ -177,6 +186,9 @@ mod win {
                 y: fy * h as f64,
             }
             .point();
+        }
+        if let Some((x, y)) = px {
+            cursor = POINT { x, y };
         }
         let c = Pt {
             x: cursor.x as f64,
@@ -305,10 +317,33 @@ mod win {
                     .collect();
                 for &(deg, y) in &rows {
                     let (from, to) = (Pt { x: c.x - r, y }, Pt { x: c.x + r, y });
-                    pen_stroke_with(from, to, |_| (600, Some(deg)));
+                    pen_stroke_with(from, to, |_| (600, Some(deg), None));
                     sleep(Duration::from_millis(300));
                 }
                 // Let CSP finish painting the last line before the grab.
+                sleep(Duration::from_millis(500));
+                report_thickness(c, r, &rows);
+            }
+            // Does CSP turn a tip by the direction a synthetic pen leans?
+            // Each line leans 45 degrees, toward one direction, as the iPad
+            // sends tilt (PencilReading: tilt_x = atan(cos az), tilt_y =
+            // atan(sin az) at 45 degrees elevation). Same pressure, no roll.
+            "pen-tilt" => {
+                let rows: Vec<(u32, f64)> = ROLLS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &deg)| (deg, c.y + (i as f64 - 2.0) * 0.5 * r))
+                    .collect();
+                for &(deg, y) in &rows {
+                    let az = f64::from(deg).to_radians();
+                    let tilt = (
+                        az.cos().atan().to_degrees().round() as i32,
+                        az.sin().atan().to_degrees().round() as i32,
+                    );
+                    let (from, to) = (Pt { x: c.x - r, y }, Pt { x: c.x + r, y });
+                    pen_stroke_with(from, to, |_| (600, None, Some(tilt)));
+                    sleep(Duration::from_millis(300));
+                }
                 sleep(Duration::from_millis(500));
                 report_thickness(c, r, &rows);
             }
@@ -520,7 +555,14 @@ mod win {
     /// Barrel roll of each `pen-roll` line, in degrees (POINTER_PEN_INFO's 0..=359).
     const ROLLS: [u32; 5] = [0, 45, 90, 135, 180];
 
-    fn pen_frame(device: &Device, at: Pt, flags: u32, pressure: u32, rotation: Option<u32>) {
+    fn pen_frame(
+        device: &Device,
+        at: Pt,
+        flags: u32,
+        pressure: u32,
+        rotation: Option<u32>,
+        tilt: Option<(i32, i32)>,
+    ) {
         let info = POINTER_TYPE_INFO {
             r#type: PT_PEN,
             Anonymous: POINTER_TYPE_INFO_0 {
@@ -532,9 +574,13 @@ mod win {
                         ptPixelLocation: at.point(),
                         ..Default::default()
                     },
-                    penMask: PEN_MASK_PRESSURE | rotation.map_or(0, |_| PEN_MASK_ROTATION),
+                    penMask: PEN_MASK_PRESSURE
+                        | rotation.map_or(0, |_| PEN_MASK_ROTATION)
+                        | tilt.map_or(0, |_| PEN_MASK_TILT_X | PEN_MASK_TILT_Y),
                     pressure,
                     rotation: rotation.unwrap_or(0),
+                    tiltX: tilt.map_or(0, |t| t.0),
+                    tiltY: tilt.map_or(0, |t| t.1),
                     ..Default::default()
                 },
             },
@@ -545,11 +591,16 @@ mod win {
     }
 
     fn pen_stroke(from: Pt, to: Pt) {
-        pen_stroke_with(from, to, |t| (300 + (400.0 * t) as u32, None));
+        pen_stroke_with(from, to, |t| (300 + (400.0 * t) as u32, None, None));
     }
 
-    /// `sample(t)` gives the pressure and optional barrel rotation at `t` in 0..=1.
-    fn pen_stroke_with(from: Pt, to: Pt, sample: impl Fn(f64) -> (u32, Option<u32>)) {
+    /// `sample(t)` gives the pressure, optional barrel rotation and optional
+    /// tilt (x, y degrees) at `t` in 0..=1.
+    fn pen_stroke_with(
+        from: Pt,
+        to: Pt,
+        sample: impl Fn(f64) -> (u32, Option<u32>, Option<(i32, i32)>),
+    ) {
         let handle = unsafe { CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT) }
             .expect("CreateSyntheticPointerDevice(PT_PEN)");
         let device = Device(handle);
@@ -558,36 +609,37 @@ mod win {
         let touching =
             POINTER_FLAG_INRANGE.0 | POINTER_FLAG_INCONTACT.0 | POINTER_FLAG_FIRSTBUTTON.0;
         // Hover first, as a real pen does, so CSP sees the pen approach.
-        let (_, roll0) = sample(0.0);
+        let (p0, roll0, tilt0) = sample(0.0);
         for _ in 0..5 {
-            pen_frame(&device, at(0.0), hover, 0, roll0);
+            pen_frame(&device, at(0.0), hover, 0, roll0, tilt0);
             sleep(FRAME);
         }
-        let (p0, _) = sample(0.0);
-        pen_frame(&device, at(0.0), touching | POINTER_FLAG_DOWN.0, p0, roll0);
+        pen_frame(&device, at(0.0), touching | POINTER_FLAG_DOWN.0, p0, roll0, tilt0);
         for step in 1..=STEPS {
             sleep(FRAME);
             let t = step as f64 / STEPS as f64;
-            let (pressure, roll) = sample(t);
+            let (pressure, roll, tilt) = sample(t);
             pen_frame(
                 &device,
                 at(t),
                 touching | POINTER_FLAG_UPDATE.0,
                 pressure,
                 roll,
+                tilt,
             );
         }
         sleep(FRAME);
-        let (_, roll1) = sample(1.0);
+        let (_, roll1, tilt1) = sample(1.0);
         pen_frame(
             &device,
             at(1.0),
             POINTER_FLAG_INRANGE.0 | POINTER_FLAG_UP.0,
             0,
             roll1,
+            tilt1,
         );
         sleep(FRAME);
-        pen_frame(&device, at(1.0), POINTER_FLAG_UPDATE.0, 0, roll1);
+        pen_frame(&device, at(1.0), POINTER_FLAG_UPDATE.0, 0, roll1, tilt1);
     }
 
     /// Grabs the screen around the `pen-roll` lines and prints each line's
