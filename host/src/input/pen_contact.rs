@@ -59,8 +59,6 @@ pub struct PointerFrame {
     pub pressure: u32,
     pub tilt_x: i32,
     pub tilt_y: i32,
-    /// `rotation` with `PEN_MASK_ROTATION` when set.
-    pub rotation: Option<u32>,
 }
 
 impl PointerFrame {
@@ -82,7 +80,6 @@ impl PointerFrame {
             pressure: frame.pressure,
             tilt_x: frame.tilt_x,
             tilt_y: frame.tilt_y,
-            rotation: frame.rotation,
         }
     }
 }
@@ -738,7 +735,6 @@ mod tests {
             },
             tilt_x: 0,
             tilt_y: 0,
-            rotation: None,
         }
     }
 

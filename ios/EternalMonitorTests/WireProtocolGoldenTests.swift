@@ -648,18 +648,6 @@ final class WireProtocolGoldenTests: XCTestCase {
         XCTAssertEqual(Wire.encodeControl(sessionId: 0x1234_5678, msgSeq: 49, message: message), data)
     }
 
-    func testPenRollVector() throws {
-        let roll = try vector("input_pen_roll")
-        let (_, rollMessage) = try XCTUnwrap(Wire.parseControl(roll))
-        XCTAssertEqual(rollMessage, .inputEvent(WireInputEvent(inputVer: 3, kind: 1, phase: 1, buttons: 1,
-            eventId: 44, xNorm: 30_000, yNorm: 20_000, pressureX1000: 500,
-            clientTimeUs: 123_456_790, tiltX: -37, tiltY: 62, rollDegX10: 1234)))
-        XCTAssertEqual(Wire.encodeControl(sessionId: 0x1234_5678, msgSeq: 50, message: rollMessage), roll)
-        var truncated = Data(roll.dropLast(1))
-        truncated[6] = UInt8(truncated.count - 16)
-        XCTAssertNil(Wire.parseControl(truncated))
-    }
-
     func testPencilSqueezeVector() throws {
         let squeeze = try vector("input_pencil_squeeze")
         let (_, squeezeMessage) = try XCTUnwrap(Wire.parseControl(squeeze))

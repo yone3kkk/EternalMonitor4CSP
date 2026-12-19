@@ -3309,7 +3309,6 @@ fn input_relay_maps_touches_end_to_end() {
         client_time_us: 0,
         tilt_x: 0,
         tilt_y: 0,
-        roll_deg_x10: 0,
     };
 
     // Tap the top-left corner: began ×2 (edge redundancy), ended ×2.
@@ -3429,7 +3428,6 @@ fn input_relay_maps_touches_end_to_end() {
         pressure_x1000: 250,
         tilt_x: -40,
         tilt_y: 30,
-        roll_deg_x10: 0,
         ..base
     };
     receiver.send(&ControlMessage::InputEvent(pen));
@@ -3461,7 +3459,6 @@ fn input_relay_maps_touches_end_to_end() {
         pressure: 256,
         tilt_x: -40,
         tilt_y: 30,
-        rotation: None,
     };
     assert_eq!(
         recorder::take(),
@@ -3620,7 +3617,6 @@ fn an_odd_screen_streams_cropped_and_input_still_reaches_its_edge() {
         client_time_us: 0,
         tilt_x: 0,
         tilt_y: 0,
-        roll_deg_x10: 0,
     };
     for event in [
         tap,
@@ -4245,7 +4241,6 @@ fn quiet_clients_keep_their_session_until_they_go_silent() {
                     client_time_us: 0,
                     tilt_x: 0,
                     tilt_y: 0,
-                    roll_deg_x10: 0,
                 }));
             }
             last_message = Instant::now();

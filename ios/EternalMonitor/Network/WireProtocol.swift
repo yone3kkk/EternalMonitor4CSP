@@ -342,8 +342,6 @@ struct HelloAck: Equatable {
     /// EternalMonitor4CSP fork: the PC acts on Apple Pencil double taps and
     /// squeezes, input kind 8 (`PencilActionRelay`).
     static let hostCapPencilActions: UInt16 = 1 << 14
-    /// EternalMonitor4CSP fork: the PC reads a pen's barrel roll, input_ver 3.
-    static let hostCapPenRoll: UInt16 = 1 << 13
     var status: HelloStatus
     var acceptedVersion: UInt8
     var clientNonce: UInt32
@@ -558,8 +556,6 @@ struct WireInputEvent: Equatable {
     var clientTimeUs: UInt64
     var tiltX: Int16 = 0
     var tiltY: Int16 = 0
-    /// Fork, input_ver 3: barrel roll in tenths of a degree, clockwise, 0..<3600.
-    var rollDegX10: UInt16 = 0
 }
 
 enum ControlMessage: Equatable {
@@ -734,12 +730,9 @@ extension Wire {
             body.append(e.modifiers)
             body.append(0)  // reserved
             body.appendLE(e.clientTimeUs)
-            if e.inputVer >= 2 {
+            if e.inputVer == 2 {
                 body.appendLE(UInt16(bitPattern: e.tiltX))
                 body.appendLE(UInt16(bitPattern: e.tiltY))
-            }
-            if e.inputVer >= 3 {
-                body.appendLE(e.rollDegX10)
             }
         case .pointerShape(let c):
             body.append(PointerShapeChunk.version)
@@ -1006,22 +999,17 @@ extension Wire {
         else { return nil }
         var tiltX: Int16 = 0
         var tiltY: Int16 = 0
-        var rollDegX10: UInt16 = 0
-        if inputVer >= 2 {
+        if inputVer == 2 {
             guard let x = r.readU16(), let y = r.readU16() else { return nil }
             tiltX = Int16(bitPattern: x)
             tiltY = Int16(bitPattern: y)
-        }
-        if inputVer >= 3 {
-            guard let roll: UInt16 = r.readU16() else { return nil }
-            rollDegX10 = roll
         }
         return .inputEvent(WireInputEvent(
             inputVer: inputVer, kind: kind, phase: phase, buttons: buttons,
             eventId: eventId, xNorm: xNorm, yNorm: yNorm, pressureX1000: pressureX1000,
             scrollDx: Int16(bitPattern: scrollDxRaw), scrollDy: Int16(bitPattern: scrollDyRaw),
             keycode: keycode, modifiers: modifiers, clientTimeUs: clientTimeUs,
-            tiltX: tiltX, tiltY: tiltY, rollDegX10: rollDegX10))
+            tiltX: tiltX, tiltY: tiltY))
     }
 }
 

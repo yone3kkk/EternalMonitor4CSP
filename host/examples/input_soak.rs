@@ -228,7 +228,6 @@ fn main() {
                 client_time_us: start.elapsed().as_micros() as u64,
                 tilt_x: 0,
                 tilt_y: 0,
-                roll_deg_x10: 0,
             };
             match step % 4 {
                 // Pencil hover: native pen frames without contact.
@@ -298,7 +297,6 @@ fn main() {
                     client_time_us: start.elapsed().as_micros() as u64,
                     tilt_x: 0,
                     tilt_y: 0,
-                    roll_deg_x10: 0,
                 }),
             );
         }

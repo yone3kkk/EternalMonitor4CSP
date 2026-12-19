@@ -34,7 +34,6 @@ $Tests = @(
     'KeyboardRelayTests.swift'
     'PencilActionRelayTests.swift'
     'PencilForceHoldTests.swift'
-    'PenRollTests.swift'
     'TouchRelayTests.swift'
 )
 

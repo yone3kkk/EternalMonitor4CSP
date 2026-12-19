@@ -330,8 +330,7 @@ impl ConfigSource for SharedConfigSource<'_> {
             | eternal_wire::v2::control::HOSTCAP_KEYBOARD
             | eternal_wire::v2::control::HOSTCAP_POINTER
             | if self.pen_available {
-                // Fork: an Apple Pencil Pro's barrel roll rides on the pen.
-                eternal_wire::v2::control::HOSTCAP_PEN | eternal_wire::v2::control::HOSTCAP_PEN_ROLL
+                eternal_wire::v2::control::HOSTCAP_PEN
             } else {
                 0
             }
@@ -2197,7 +2196,6 @@ mod tests {
                 client_time_us: 0,
                 tilt_x: 0,
                 tilt_y: 0,
-                roll_deg_x10: 0,
             })
         };
         for event in [press(1, KIND_KEY, 0x04), press(2, KIND_MOUSE_ABS, 0)] {
@@ -2779,7 +2777,6 @@ mod tests {
                     client_time_us: 0,
                     tilt_x: 0,
                     tilt_y: 0,
-                    roll_deg_x10: 0,
                 }),
             );
             heartbeats += heard(Instant::now() + Duration::from_millis(100))
