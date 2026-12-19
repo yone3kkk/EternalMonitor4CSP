@@ -22,6 +22,7 @@ Start-Log 'check-swift'
 $Sources = @(
     'Input/FingerRelay.swift'
     'Input/KeyboardRelay.swift'
+    'Input/PencilActionRelay.swift'
     'Input/PencilForceHold.swift'
     'Input/PencilRelay.swift'
     'Input/PointerRelay.swift'
@@ -31,6 +32,7 @@ $Sources = @(
 $Tests = @(
     'FingerRelayTests.swift'
     'KeyboardRelayTests.swift'
+    'PencilActionRelayTests.swift'
     'PencilForceHoldTests.swift'
     'PenRollTests.swift'
     'TouchRelayTests.swift'

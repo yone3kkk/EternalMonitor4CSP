@@ -660,6 +660,16 @@ final class WireProtocolGoldenTests: XCTestCase {
         XCTAssertNil(Wire.parseControl(truncated))
     }
 
+    func testPencilSqueezeVector() throws {
+        let squeeze = try vector("input_pencil_squeeze")
+        let (_, squeezeMessage) = try XCTUnwrap(Wire.parseControl(squeeze))
+        var relay = PencilActionRelay()
+        var expected = try XCTUnwrap(relay.squeeze(.ended, at: .init(x: 10_000, y: 50_000), timeUs: 1_000_003).first)
+        expected.eventId = 79
+        XCTAssertEqual(squeezeMessage, .inputEvent(expected))
+        XCTAssertEqual(Wire.encodeControl(sessionId: 0x1234_5678, msgSeq: 51, message: squeezeMessage), squeeze)
+    }
+
     // MARK: Hardening
 
     func testNackValidation() throws {

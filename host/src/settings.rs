@@ -81,6 +81,10 @@ pub struct SettingsFile {
     /// (`input::fingers`).
     #[serde(default, deserialize_with = "fingers_or_default")]
     pub fingers: crate::input::fingers::FingerSettings,
+    /// EternalMonitor4CSP fork: what Apple Pencil gestures do
+    /// (`input::pencil_actions`).
+    #[serde(default, deserialize_with = "pencil_or_default")]
+    pub pencil: crate::input::pencil_actions::PencilSettings,
 }
 
 fn default_true() -> bool {
@@ -104,6 +108,14 @@ fn fingers_or_default<'de, D: serde::Deserializer<'de>>(
 ) -> Result<crate::input::fingers::FingerSettings, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(crate::input::fingers::FingerSettings::deserialize(value).unwrap_or_default())
+}
+
+/// `pencil` as saved, or the defaults when it doesn't read, as `fingers`.
+fn pencil_or_default<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<crate::input::pencil_actions::PencilSettings, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(crate::input::pencil_actions::PencilSettings::deserialize(value).unwrap_or_default())
 }
 
 /// The encoder input on disk. `encoder_input` keeps to the values every
@@ -195,6 +207,7 @@ impl Default for SettingsFile {
             gpu_switch: None,
             language: None,
             fingers: Default::default(),
+            pencil: Default::default(),
         }
     }
 }

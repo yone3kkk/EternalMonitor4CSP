@@ -31,6 +31,7 @@ struct TouchRelayView: UIViewRepresentable {
         view.nativePenSupported = connectionManager.sessionHasPen
         view.drawingMode = connectionManager.sessionDrawingMode
         view.fingersToHost = connectionManager.sessionDrawingMode && connectionManager.sessionHasFingers
+        view.pencilActionsToHost = connectionManager.sessionHasPen && connectionManager.sessionHasPencilActions
         view.penRollToHost = connectionManager.sessionHasPenRoll
         view.active = active
         view.keyboardVisible = keyboardVisible
@@ -50,6 +51,10 @@ final class RelayTouchUIView: UIView {
     /// ignored, for a PC that takes them.
     var fingersToHost = false {
         didSet { if oldValue && !fingersToHost { onEvents?(fingers.cancelAll(timeUs: ControlChannel.clientNowUs())) } }
+    }
+    /// Fork: Pencil double taps and squeezes go to the PC (`PencilActionRelay`).
+    var pencilActionsToHost = false {
+        didSet { pencilInteraction.isEnabled = pencilActionsToHost }
     }
     /// Fork: pen samples carry the barrel roll (Apple Pencil Pro).
     var penRollToHost = false
@@ -75,6 +80,14 @@ final class RelayTouchUIView: UIView {
     private var forceHold = PencilForceHold()
     private var forceTimer: DispatchWorkItem?
     private var fingers = FingerRelayMachine<ObjectIdentifier>()
+    private var pencilActions = PencilActionRelay()
+    private lazy var pencilInteraction: UIPencilInteraction = {
+        let interaction = UIPencilInteraction()
+        interaction.delegate = self
+        interaction.isEnabled = false
+        addInteraction(interaction)
+        return interaction
+    }()
     private var pencilTouch: UITouch?
     private var ignoredTouches = Set<UITouch>()
     private var inputBounds = CGSize.zero
@@ -603,5 +616,46 @@ final class RelayTouchUIView: UIView {
         } else {
             sendPencil(pencil.hover(nil), from: nil)
         }
+    }
+}
+
+/// EternalMonitor4CSP fork: Apple Pencil double tap and squeeze go to the PC,
+/// which maps them to keys. Nothing is shown on the iPad.
+extension RelayTouchUIView: UIPencilInteractionDelegate {
+    /// The user turned the gesture off in iPadOS Settings.
+    private func ignored(_ action: UIPencilPreferredAction) -> Bool {
+        action == .ignore
+    }
+
+    private func sendPencilAction(_ events: [WireInputEvent]) {
+        guard active, pencilActionsToHost, !events.isEmpty else { return }
+        onEvents?(events)
+    }
+
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+        guard !ignored(UIPencilInteraction.preferredTapAction) else { return }
+        sendPencilAction(pencilActions.doubleTap(at: tap.hoverPose.flatMap { point($0.location) },
+            timeUs: ControlChannel.clientNowUs()))
+    }
+
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        guard !ignored(UIPencilInteraction.preferredSqueezeAction) else { return }
+        let phase: PencilActionRelay.Phase
+        switch squeeze.phase {
+        case .began: phase = .began
+        case .changed: phase = .changed
+        case .ended: phase = .ended
+        default: phase = .cancelled
+        }
+        sendPencilAction(pencilActions.squeeze(phase, at: squeeze.hoverPose.flatMap { point($0.location) },
+            timeUs: ControlChannel.clientNowUs()))
+    }
+
+    /// Before iPadOS 17.5, which calls the method above instead.
+    func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+        guard !ignored(UIPencilInteraction.preferredTapAction) else { return }
+        sendPencilAction(pencilActions.doubleTap(at: nil, timeUs: ControlChannel.clientNowUs()))
     }
 }

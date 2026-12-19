@@ -601,6 +601,7 @@ impl AnalyzerApp {
             vdd_match_resolution: self.settings_vdd_match,
             vdd_orientation: self.settings_vdd_orientation,
             fingers: crate::input::fingers::current(),
+            pencil: crate::input::pencil_actions::current(),
             start_on_boot: self.settings_start_on_boot,
             require_pairing: pairing.required,
             auth_token_hex: crate::pairing::token_hex(&pairing.token()),

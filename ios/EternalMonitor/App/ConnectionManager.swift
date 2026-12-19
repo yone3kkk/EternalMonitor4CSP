@@ -487,6 +487,10 @@ final class ConnectionManager: ObservableObject {
     var sessionHasFingers: Bool {
         sessionWantsInput && (hostInfo?.hostCaps ?? 0) & HelloAck.hostCapFingers != 0
     }
+    /// EternalMonitor4CSP fork: the PC acts on Pencil double taps and squeezes.
+    var sessionHasPencilActions: Bool {
+        sessionWantsInput && (hostInfo?.hostCaps ?? 0) & HelloAck.hostCapPencilActions != 0
+    }
     /// EternalMonitor4CSP fork: the PC reads the pen's barrel roll.
     var sessionHasPenRoll: Bool {
         sessionHasPen && (hostInfo?.hostCaps ?? 0) & HelloAck.hostCapPenRoll != 0

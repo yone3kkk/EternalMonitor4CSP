@@ -444,6 +444,31 @@ fn canonical_vectors() -> Vec<(&'static str, Vec<u8>)> {
                 roll_deg_x10: 1234,
             }),
         ),
+        (
+            // Fork: a squeeze (HOSTCAP_PENCIL_ACTIONS), the pencil hovering
+            // at the given point.
+            "input_pencil_squeeze",
+            0x1234_5678,
+            51,
+            ControlMessage::InputEvent(InputEvent {
+                input_ver: 1,
+                kind: 8,
+                phase: 0,
+                buttons: 1,
+                event_id: 79,
+                x_norm: 10_000,
+                y_norm: 50_000,
+                pressure_x1000: 0,
+                scroll_dx: 0,
+                scroll_dy: 0,
+                keycode: 2,
+                modifiers: 0,
+                client_time_us: 1_000_003,
+                tilt_x: 0,
+                tilt_y: 0,
+                roll_deg_x10: 0,
+            }),
+        ),
     ];
 
     for (name, session_id, msg_seq, message) in control {
