@@ -2,7 +2,7 @@
 //! fingers reach CLIP STUDIO PAINT through (see `fingers`).
 
 use tracing::warn;
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Foundation::{ERROR_NOT_READY, POINT, RECT};
 use windows::Win32::UI::Controls::{
     CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
     POINTER_FEEDBACK_NONE, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
@@ -17,14 +17,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::fingers::{TouchContact, TouchEdge};
+use super::pen_contact::{NotReadyRetry, RefusalLog};
 
-/// Created at the first finger, kept for the host's life: creating a
-/// pointer device is slow, and Windows lists each one.
+/// Created at the first finger and kept while Windows takes its frames:
+/// creating a pointer device is slow, and Windows lists each one. A refused
+/// frame ends the device (see [`TouchDevice::inject`]).
 #[derive(Debug, Default)]
 pub(crate) struct TouchDevice {
     handle: Option<HSYNTHETICPOINTERDEVICE>,
     failed: bool,
-    refused_logged: bool,
+    retry: NotReadyRetry,
+    refusals: RefusalLog<windows::core::HRESULT>,
 }
 
 // SAFETY: the handle is used only from the input thread that owns the relay.
@@ -49,13 +52,21 @@ fn flags(edge: TouchEdge) -> u32 {
 }
 
 impl TouchDevice {
-    fn handle(&mut self) -> Option<HSYNTHETICPOINTERDEVICE> {
-        if self.handle.is_none() && !self.failed {
+    /// The device, made if there is none. After Windows refused to make
+    /// one, only a finger landing asks again: a refusal can pass (the secure
+    /// desktop), and asking once per touch keeps a lasting one cheap.
+    fn handle(&mut self, landing: bool) -> Option<HSYNTHETICPOINTERDEVICE> {
+        if self.handle.is_none() && (!self.failed || landing) {
             match unsafe { CreateSyntheticPointerDevice(PT_TOUCH, 2, POINTER_FEEDBACK_NONE) } {
-                Ok(handle) => self.handle = Some(handle),
+                Ok(handle) => {
+                    self.handle = Some(handle);
+                    self.failed = false;
+                }
                 Err(error) => {
+                    if !self.failed {
+                        warn!(%error, "Windows refused a touch device; fingers do nothing for now");
+                    }
                     self.failed = true;
-                    warn!(%error, "Windows refused a touch device; fingers do nothing");
                 }
             }
         }
@@ -63,10 +74,17 @@ impl TouchDevice {
     }
 
     /// One frame: `contacts` are in virtual-screen pointer coordinates and
-    /// hold every finger Windows has, as it requires.
-    pub(crate) fn inject(&mut self, contacts: &[TouchContact]) {
-        let Some(handle) = self.handle() else {
-            return;
+    /// hold every finger Windows has, as it requires. False when there is no
+    /// device or Windows refused the frame: the device is then gone, which ends every contact Windows
+    /// held for it (a refused lift would otherwise leave one down for good,
+    /// as after a UAC prompt), and the caller drops the round. The next
+    /// finger makes a new device.
+    pub(crate) fn inject(&mut self, contacts: &[TouchContact]) -> bool {
+        let landing = contacts.iter().any(|c| c.edge == TouchEdge::Down);
+        // No device holds the round's contacts: the round drops, as after a
+        // refused frame, rather than send moves for a contact never down.
+        let Some(handle) = self.handle(landing) else {
+            return false;
         };
         let infos: Vec<POINTER_TYPE_INFO> = contacts
             .iter()
@@ -105,11 +123,26 @@ impl TouchDevice {
                 }
             })
             .collect();
-        if let Err(error) = unsafe { InjectSyntheticPointerInput(handle, &infos) } {
-            if !self.refused_logged {
-                self.refused_logged = true;
-                warn!(%error, contacts = infos.len(), "Windows refused a touch frame");
-            }
+        let not_ready = windows::core::HRESULT::from_win32(ERROR_NOT_READY.0);
+        let result = self.retry.call(
+            || unsafe { InjectSyntheticPointerInput(handle, &infos) },
+            |error| error.code() == not_ready,
+        );
+        let Err(error) = result else {
+            return true;
+        };
+        // Logged at the 1st, 10th, 100th... refusal of each kind.
+        if let Some(count) = self.refusals.note(error.code()) {
+            warn!(
+                %error,
+                count,
+                contacts = infos.len(),
+                "Windows refused a touch frame; ending the touch device"
+            );
         }
+        if let Some(handle) = self.handle.take() {
+            unsafe { DestroySyntheticPointerDevice(handle) };
+        }
+        false
     }
 }

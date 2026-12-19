@@ -172,7 +172,7 @@ mod windows_hook {
     use std::sync::{Mutex, Once, PoisonError};
     use std::time::Duration;
 
-    use tracing::{info, warn};
+    use tracing::{debug, warn};
     use windows::Win32::Foundation::{BOOL, HINSTANCE, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
@@ -271,7 +271,8 @@ mod windows_hook {
         });
         WALKING.store(false, Ordering::Release);
         match moves {
-            Some(moves) => info!(
+            // Once per pen-to-mouse switch: hours of drawing make thousands.
+            Some(moves) => debug!(
                 x = target.0,
                 y = target.1,
                 moves,

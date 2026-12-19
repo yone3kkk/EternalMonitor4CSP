@@ -968,11 +968,25 @@ impl InputRelay {
     }
 
     fn finger_outputs(&mut self, outputs: Vec<fingers::FingerOutput>) {
+        #[cfg(windows)]
+        let mut round_dropped = false;
         for output in outputs {
             match output {
                 fingers::FingerOutput::Touch(frame) => {
                     #[cfg(windows)]
-                    self.touch.inject(&frame);
+                    if round_dropped {
+                        continue;
+                    }
+                    #[cfg(windows)]
+                    if !self.touch.inject(&frame) {
+                        // The device that held the round's contacts is gone,
+                        // so the round is over for Windows too: the fingers
+                        // are ignored until they lift, and this batch's
+                        // later frames belong to the round.
+                        let _ = self.fingers.cancel_all(std::time::Instant::now());
+                        round_dropped = true;
+                        continue;
+                    }
                     #[cfg(not(windows))]
                     self.touch_frames.push(frame);
                 }
@@ -1075,7 +1089,7 @@ impl InputRelay {
         self.sync_pencil_settings();
         let settings = pencil_actions::current();
         let action = settings.action(gesture);
-        tracing::info!(?gesture, ?action, "Pencil gesture");
+        tracing::debug!(?gesture, ?action, "Pencil gesture");
         // Keys go to the window under the pencil, brought to the front as
         // for a finger tap. With no position known (the pencil away from
         // the screen, iPadOS before 17.5), to the window already in front.

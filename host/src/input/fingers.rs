@@ -179,6 +179,11 @@ const FRAME: Duration = Duration::from_millis(8);
 const MIN_CONTACT: Duration = Duration::from_millis(16);
 /// Most fingers sent to Windows at once: three would be Windows' own.
 const MAX_SENT: usize = 2;
+/// A round with no finger news this long has lost a lift: the iPad sends
+/// each lift twice, but a Wi-Fi burst can drop both. A finger held still
+/// sends nothing either, so this is long; only a gesture held motionless
+/// for so long ends early, and lifting it then is harmless.
+const SILENT_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy)]
 struct Sent {
@@ -224,6 +229,11 @@ pub struct FingerMachine {
     /// When the next waiting finger may reach Windows.
     next_down: Option<Instant>,
     last_frame: Option<Instant>,
+    /// When the gesture last looked for work, sent or not: a frame waits
+    /// from here, so a look that sends nothing still moves the next one on.
+    last_look: Option<Instant>,
+    /// When the last finger event came, to end a round whose lift was lost.
+    last_news: Option<Instant>,
 }
 
 impl Default for FingerMachine {
@@ -256,6 +266,8 @@ impl FingerMachine {
             ease_from: None,
             next_down: None,
             last_frame: None,
+            last_look: None,
+            last_news: None,
         }
     }
 
@@ -288,6 +300,34 @@ impl FingerMachine {
     }
 
     pub fn finger(&mut self, event: FingerEvent, now: Instant) -> Vec<FingerOutput> {
+        let mut out = self.end_silent_round(now);
+        if self.stage == Stage::Idle {
+            // A round that may start now is silent from here, not since the
+            // last one's news.
+            self.last_news = Some(now);
+        }
+        let tracked = |m: &Self| m.fingers.iter().any(|f| f.id == event.id);
+        let was_tracked = tracked(self);
+        out.extend(self.finger_event(event, now));
+        // Palms and ignored fingers say nothing about the round: a resting
+        // palm must not keep a round whose lift was lost alive.
+        if was_tracked || tracked(self) {
+            self.last_news = Some(now);
+        }
+        out
+    }
+
+    /// Ends a round whose fingers have been silent past [`SILENT_LIMIT`].
+    fn end_silent_round(&mut self, now: Instant) -> Vec<FingerOutput> {
+        if self.stage == Stage::Idle || self.last_news.is_none_or(|news| now < news + SILENT_LIMIT)
+        {
+            return Vec::new();
+        }
+        tracing::info!("No finger news for a while: ending the round as if lifted");
+        self.cancel_all(now)
+    }
+
+    fn finger_event(&mut self, event: FingerEvent, now: Instant) -> Vec<FingerOutput> {
         let palm = self.settings.mode == FingerMode::Canvas
             && event.radius_pt > self.settings.palm_radius_pt;
         match event.phase {
@@ -379,7 +419,17 @@ impl FingerMachine {
                 }
                 if let Some(last) = self.last_frame {
                     let moving = self.catching_up(last) || self.fingers.iter().any(|f| f.lifted);
-                    at(last + if moving { FRAME } else { KEEPALIVE });
+                    // A look that sent nothing (still waiting to ease, a
+                    // tap's shortest contact, no finger sent yet) leaves
+                    // `last_frame` as it was: the next look is a frame after
+                    // it, never at it again.
+                    let looked = self.last_look.map_or(last, |look| look.max(last));
+                    let next = if moving {
+                        looked + FRAME
+                    } else {
+                        last + KEEPALIVE
+                    };
+                    at(next.max(looked + FRAME));
                 }
             }
         }
@@ -476,6 +526,16 @@ impl FingerMachine {
     }
 
     fn advance(&mut self, now: Instant) -> Vec<FingerOutput> {
+        // Checked on the gesture's own wake-ups and at the next finger, not
+        // by a wake-up of its own: one 10 s away would hold off the pen's
+        // refresh ticks, which wait while any input is due.
+        if self.stage != Stage::Idle
+            && self
+                .last_news
+                .is_some_and(|news| now >= news + SILENT_LIMIT)
+        {
+            return self.end_silent_round(now);
+        }
         let mut out = Vec::new();
         if self.stage == Stage::Pending {
             self.pending(now, &mut out);
@@ -565,9 +625,11 @@ impl FingerMachine {
         self.ease_from = None;
         self.next_down = None;
         self.last_frame = None;
+        self.last_look = None;
     }
 
     fn gesture(&mut self, now: Instant, out: &mut Vec<FingerOutput>) {
+        self.last_look = Some(now);
         let mut frame = Vec::new();
         // The next waiting finger's turn: one per stagger.
         if self.next_down.is_some_and(|at| at <= now) {
@@ -1122,6 +1184,92 @@ mod tests {
         let gaps: Vec<u64> = out.windows(2).map(|w| w[1].0 - w[0].0).collect();
         assert!(gaps.iter().all(|&g| g <= 52), "{gaps:?}");
         assert!(out.len() < 60, "no busy frames while still: {}", out.len());
+    }
+
+    #[test]
+    fn a_round_whose_lift_was_lost_ends_after_a_long_silence() {
+        let clock = Clock::new();
+        let mut m = FingerMachine::default();
+        m.finger(ev(1, Began, 100, 100), clock.at(0));
+        m.finger(ev(2, Began, 300, 100), clock.at(0));
+        m.finger(ev(1, Moved, 140, 100), clock.at(300));
+        run(&mut m, &clock, 0, 1000);
+        assert!(m.touching());
+        // Both lifts are lost. A finger landing meanwhile is not part of the
+        // round, so it does not keep the round alive.
+        m.finger(ev(5, Began, 500, 500), clock.at(5000));
+        m.finger(ev(5, Moved, 520, 500), clock.at(9000));
+        let out = touches(&run(&mut m, &clock, 1000, 10_400));
+        assert!(
+            out.last()
+                .is_some_and(|(_, f)| f.iter().all(|c| c.edge == TouchEdge::Cancel)),
+            "{:?}",
+            out.last()
+        );
+        assert!(!m.touching());
+        assert_eq!(m.due(), None);
+        // The lost fingers' late lifts change nothing; a new one works.
+        assert!(m
+            .finger(ev(1, Ended, 140, 100), clock.at(11_000))
+            .is_empty());
+        assert!(m
+            .finger(ev(2, Ended, 300, 100), clock.at(11_000))
+            .is_empty());
+        m.finger(ev(3, Began, 100, 100), clock.at(12_000));
+        m.finger(ev(4, Began, 300, 100), clock.at(12_000));
+        run(&mut m, &clock, 12_000, 12_600);
+        assert!(m.touching());
+    }
+
+    /// The injector wakes at `due()` and sleeps only while it lies ahead:
+    /// a tick that leaves it at the same instant spins a core.
+    #[test]
+    fn each_tick_moves_the_next_wake_up_ahead() {
+        let clock = Clock::new();
+        let mut m = FingerMachine::default();
+        m.finger(ev(1, Began, 100, 100), clock.at(0));
+        m.finger(ev(2, Began, 300, 100), clock.at(0));
+        let end = clock.at(1500);
+        let mut wakes = 0;
+        while let Some(at) = m.due().filter(|&at| at <= end) {
+            m.tick(at);
+            wakes += 1;
+            assert!(
+                m.due().is_none_or(|next| next > at),
+                "due stayed at {wakes}"
+            );
+            assert!(wakes < 400, "too many wake-ups");
+        }
+        // A tap's lift waits its shortest contact the same way.
+        m.finger(ev(1, Ended, 100, 100), clock.at(1500));
+        m.finger(ev(2, Ended, 300, 100), clock.at(1500));
+        let end = clock.at(2000);
+        while let Some(at) = m.due().filter(|&at| at <= end) {
+            m.tick(at);
+            wakes += 1;
+            assert!(
+                m.due().is_none_or(|next| next > at),
+                "due stayed at {wakes}"
+            );
+            assert!(wakes < 400, "too many wake-ups");
+        }
+        // One finger moving the canvas, lifted before it reached Windows.
+        let mut m = FingerMachine::new(FingerSettings {
+            single_finger: true,
+            ..Default::default()
+        });
+        m.finger(ev(1, Began, 100, 100), clock.at(3000));
+        m.finger(ev(1, Ended, 100, 100), clock.at(3005));
+        let end = clock.at(3500);
+        while let Some(at) = m.due().filter(|&at| at <= end) {
+            m.tick(at);
+            wakes += 1;
+            assert!(
+                m.due().is_none_or(|next| next > at),
+                "due stayed at {wakes}"
+            );
+            assert!(wakes < 600, "too many wake-ups");
+        }
     }
 
     #[test]

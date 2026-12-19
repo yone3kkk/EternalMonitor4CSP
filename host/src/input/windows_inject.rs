@@ -308,9 +308,19 @@ pub fn foreground_app_window() -> Option<isize> {
 /// its menu). True only if the window is in front afterwards.
 pub fn activate_app_window(window: isize) -> bool {
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow;
     unsafe {
+        // Joining a hung app's input or activating its window can wait on
+        // it, and this runs on the thread all Pencil and finger input takes.
+        let front = GetForegroundWindow();
+        if (!front.is_invalid() && IsHungAppWindow(front).as_bool())
+            || IsHungAppWindow(HWND(window as *mut _)).as_bool()
+        {
+            tracing::info!("An app is not responding: no window brought to the front");
+            return false;
+        }
         let ours = GetCurrentThreadId();
-        let theirs = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let theirs = GetWindowThreadProcessId(front, None);
         let joined =
             theirs != 0 && theirs != ours && AttachThreadInput(ours, theirs, true).as_bool();
         let _ = SetForegroundWindow(HWND(window as *mut _));
