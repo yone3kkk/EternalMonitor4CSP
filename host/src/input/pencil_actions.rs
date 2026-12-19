@@ -357,6 +357,11 @@ impl PencilMachine {
     pub fn forget(&mut self) {
         self.held = None;
     }
+
+    #[cfg(test)]
+    fn is_holding(&self) -> bool {
+        self.held.is_some()
+    }
 }
 
 #[cfg(test)]
@@ -550,5 +555,129 @@ mod tests {
         assert_eq!(s.double_tap, PencilAction::Undo);
         assert_eq!(s.squeeze, PencilAction::QuickAccess);
         assert_eq!(s.quick_access_key, "Ctrl+Shift+Q");
+    }
+
+    #[test]
+    fn soak_pencil_machine() {
+        const ALL_ACTIONS: [PencilAction; 10] = [
+            PencilAction::None,
+            PencilAction::Eraser,
+            PencilAction::Eyedropper,
+            PencilAction::Hand,
+            PencilAction::Undo,
+            PencilAction::Redo,
+            PencilAction::Deselect,
+            PencilAction::QuickAccess,
+            PencilAction::HidePalettes,
+            PencilAction::Key,
+        ];
+        const KEY_STRINGS: [&str; 4] = ["", "F5", "Alt+F5", "Ctrl+Shift+Z"];
+
+        let mut rng: u64 = 0x9E4C_1100_0001;
+        let mut next_u64 = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+
+        let apply = |held: &mut Option<Key>, outputs: &[PencilOutput], step: u32| {
+            for &out in outputs {
+                match out {
+                    PencilOutput::Hold(k) => {
+                        assert!(
+                            held.is_none(),
+                            "held {k:?} without releasing {held:?} first (step={step})"
+                        );
+                        *held = Some(k);
+                    }
+                    PencilOutput::Release(k) => {
+                        assert_eq!(
+                            *held,
+                            Some(k),
+                            "released {k:?}, which was not held (held: {held:?}, step={step})"
+                        );
+                        *held = None;
+                    }
+                    PencilOutput::Press(k) => {
+                        assert_ne!(
+                            *held,
+                            Some(k),
+                            "pressed {k:?} again while it is held (step={step})"
+                        );
+                    }
+                }
+            }
+        };
+
+        let tick_until =
+            |m: &mut PencilMachine, held: &mut Option<Key>, until: Instant, step: u32| {
+                while let Some(at) = m.due().filter(|&at| at <= until) {
+                    let out = m.tick(at);
+                    apply(held, &out, step);
+                    assert!(
+                        m.due().is_none_or(|next| next > at),
+                        "due() did not move on after a tick (step={step})"
+                    );
+                }
+            };
+
+        let start = Instant::now();
+        let mut elapsed_ms: u64 = 0;
+        let mut m = PencilMachine::default();
+        let mut current = PencilSettings::default();
+        let mut held: Option<Key> = None;
+
+        for step in 0..10_000u32 {
+            // Mix gaps shorter than MIN_HOLD (1 s) with ordinary ones.
+            let dt_ms = if (next_u64() % 10) < 3 {
+                10 + (next_u64() % 290)
+            } else {
+                200 + (next_u64() % 1_600)
+            };
+            elapsed_ms += dt_ms;
+            let now = start + Duration::from_millis(elapsed_ms);
+            tick_until(&mut m, &mut held, now, step);
+
+            let roll = next_u64() % 100;
+            if roll < 40 {
+                let out = m.gesture(Gesture::DoubleTap, &current, now);
+                apply(&mut held, &out, step);
+            } else if roll < 75 {
+                let out = m.gesture(Gesture::Squeeze, &current, now);
+                apply(&mut held, &out, step);
+            } else if roll < 90 {
+                current = PencilSettings {
+                    double_tap: ALL_ACTIONS[(next_u64() as usize) % ALL_ACTIONS.len()],
+                    squeeze: ALL_ACTIONS[(next_u64() as usize) % ALL_ACTIONS.len()],
+                    quick_access_key: "Ctrl+Shift+Q".into(),
+                    double_tap_key: KEY_STRINGS[(next_u64() as usize) % KEY_STRINGS.len()].into(),
+                    squeeze_key: KEY_STRINGS[(next_u64() as usize) % KEY_STRINGS.len()].into(),
+                };
+                let out = m.settings_changed(&current);
+                apply(&mut held, &out, step);
+            } else {
+                // The session-end reset: the machine forgets what it held and the relay releases it.
+                m.forget();
+                assert!(
+                    !m.is_holding(),
+                    "a key still held after forget() (step={step})"
+                );
+                assert_eq!(
+                    m.due(),
+                    None,
+                    "due() still set after forget() (step={step})"
+                );
+                held = None;
+            }
+        }
+
+        m.forget();
+        assert!(!m.is_holding(), "a key still held after the final forget()");
+        assert_eq!(m.due(), None, "due() still set after the final forget()");
+        assert!(
+            elapsed_ms >= 3_600_000,
+            "less than an hour of virtual time: {elapsed_ms} ms"
+        );
     }
 }

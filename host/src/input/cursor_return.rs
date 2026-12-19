@@ -532,4 +532,88 @@ mod tests {
         state.pen(false, || None);
         assert_eq!(state.mouse_moved(true), None);
     }
+
+    #[test]
+    fn soak_cursor_return() {
+        let mut rng: u64 = 0xC050_2E70_0001;
+        let mut next_u64 = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+
+        let mut state = CursorReturn::default();
+        let mut pen_near = false;
+        let mut next_pos: i32 = 1;
+        let mut saved_pos: Option<(i32, i32)> = None;
+        let mut returned_for_current = false;
+        let mut returned_count: u64 = 0;
+
+        for step in 0..100_000u32 {
+            let roll = next_u64() % 10;
+            if roll < 6 {
+                // The pen comes near or leaves.
+                let near = (next_u64() & 1) == 0;
+                let cursor_unavailable = (next_u64() % 10) == 0;
+                let mut closure_called = false;
+                let mut newly_saved = None;
+                state.pen(near, || {
+                    closure_called = true;
+                    if cursor_unavailable {
+                        None
+                    } else {
+                        let p = (next_pos, next_pos.wrapping_mul(3));
+                        next_pos = next_pos.wrapping_add(1);
+                        newly_saved = Some(p);
+                        Some(p)
+                    }
+                });
+                if closure_called {
+                    assert!(
+                        near && !pen_near && saved_pos.is_none(),
+                        "cursor read at an unexpected time (step={step})"
+                    );
+                    saved_pos = newly_saved;
+                    if newly_saved.is_some() {
+                        returned_for_current = false;
+                    }
+                }
+                pen_near = near;
+            } else {
+                // The real mouse moves (enabled on and off).
+                let enabled = (next_u64() % 4) != 0;
+                let got = state.mouse_moved(enabled);
+                if let Some(pos) = got {
+                    assert!(
+                        !pen_near,
+                        "returned {pos:?} while the pen is near (step={step})"
+                    );
+                    assert!(enabled, "returned {pos:?} with enabled=false (step={step})");
+                    assert!(
+                        !returned_for_current,
+                        "returned twice for one save (step={step})"
+                    );
+                    assert_eq!(
+                        saved_pos,
+                        Some(pos),
+                        "returned {pos:?}, which was never saved (step={step})"
+                    );
+                    returned_for_current = true;
+                    saved_pos = None;
+                    returned_count += 1;
+                } else {
+                    if !pen_near && enabled {
+                        assert_eq!(
+                            saved_pos, None,
+                            "a saved position was not returned (step={step})"
+                        );
+                    }
+                    saved_pos = None;
+                }
+            }
+        }
+
+        assert!(returned_count > 1_000, "too few returns: {returned_count}");
+    }
 }

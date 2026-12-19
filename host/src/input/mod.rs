@@ -1154,6 +1154,10 @@ impl InputRelay {
         let cancelled = self.fingers.cancel_all(now);
         self.finger_outputs(cancelled);
         self.fingers = fingers::FingerMachine::new(self.fingers.settings());
+        // A stroke or finger cut off here must not run into the next
+        // session's measurements.
+        self.stroke_start = Default::default();
+        self.finger_sizes = Default::default();
         // `held` lets go of a tool switch key with every other key.
         self.pencil.forget();
         let releases = self.held.release();

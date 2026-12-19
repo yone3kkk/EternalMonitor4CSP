@@ -92,24 +92,45 @@ pub fn follows(shape: &Shape, followed: bool, on_screen: bool, owner_on_screen: 
     followed && shape.owned && shape.substantial() && !on_screen && owner_on_screen
 }
 
-static FOLLOWED: std::sync::Mutex<std::collections::BTreeSet<u32>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
+/// Followed processes by id, with when each started: Windows hands an
+/// exited process' id to a new one, which must not inherit the following.
+static FOLLOWED: std::sync::Mutex<std::collections::BTreeMap<u32, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// The process' dialogs follow it onto the iPad's screen from now on. Kept
-/// for the host's life, through reconnects and restarts: [`follows`] still
-/// asks that the owner be on the iPad's screen.
-pub fn follow(pid: u32) {
-    FOLLOWED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(pid);
+/// while it runs, through reconnects and restarts: [`follows`] still asks
+/// that the owner be on the iPad's screen. `started` is when the process
+/// started ([`Desktop::process_started`]); without it nothing is followed.
+pub fn follow(pid: u32, started: Option<u64>) {
+    if let Some(started) = started {
+        FOLLOWED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pid, started);
+    }
 }
 
-pub fn is_followed(pid: u32) -> bool {
+/// Whether `pid` is a followed process. `started` is read only for one:
+/// an exited process, or another one that got its id, is forgotten.
+pub fn is_followed(pid: u32, started: impl FnOnce() -> Option<u64>) -> bool {
+    let mut followed = FOLLOWED.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(&since) = followed.get(&pid) else {
+        return false;
+    };
+    if started() == Some(since) {
+        return true;
+    }
+    followed.remove(&pid);
+    false
+}
+
+/// Forgets every followed process that has exited, so hours of moving apps
+/// that later quit keep nothing.
+pub fn forget_exited(mut started: impl FnMut(u32) -> Option<u64>) {
     FOLLOWED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .contains(&pid)
+        .retain(|&pid, &mut since| started(pid) == Some(since));
 }
 
 /// What the broker needs from the desktop.
@@ -119,6 +140,9 @@ pub trait Desktop {
     fn windows(&mut self, screen: Option<CaptureGeometry>) -> Vec<WindowInfo>;
     /// This app's own main window, shown or hidden in the tray.
     fn own_window(&mut self) -> Option<WindowInfo>;
+    /// When the process started (any steady stamp), or None once it has
+    /// exited.
+    fn process_started(&mut self, pid: u32) -> Option<u64>;
     /// Moves `window` onto `screen` and brings it to the front.
     fn move_to(&mut self, window: &WindowInfo, screen: CaptureGeometry) -> WindowMoveStatus;
 }
@@ -172,6 +196,14 @@ impl<D: Desktop> Broker<D> {
         }
         match request.action {
             WINDOW_ACTION_LIST => {
+                if self
+                    .list
+                    .as_ref()
+                    .is_none_or(|(id, _)| *id != request.list_id)
+                {
+                    let desktop = &mut self.desktop;
+                    forget_exited(|pid| desktop.process_started(pid));
+                }
                 let windows = match &self.list {
                     Some((id, windows)) if *id == request.list_id => windows,
                     _ => {
@@ -200,7 +232,8 @@ impl<D: Desktop> Broker<D> {
                     (Some(window), Some(screen)) => self.desktop.move_to(window, screen),
                 };
                 if let (Some(window), WindowMoveStatus::Moved) = (window, status) {
-                    follow(window.pid);
+                    let started = self.desktop.process_started(window.pid);
+                    follow(window.pid, started);
                 }
                 tracing::info!(?status, "Moved a window to the iPad's screen as asked");
                 vec![WindowListMessage::Moved {
@@ -299,6 +332,9 @@ impl Desktop for SystemDesktop {
     fn own_window(&mut self) -> Option<WindowInfo> {
         None
     }
+    fn process_started(&mut self, _: u32) -> Option<u64> {
+        None
+    }
     fn move_to(&mut self, _: &WindowInfo, _: CaptureGeometry) -> WindowMoveStatus {
         WindowMoveStatus::Failed
     }
@@ -333,6 +369,8 @@ mod tests {
         moved: Vec<isize>,
         answer: Option<WindowMoveStatus>,
         own: Option<WindowInfo>,
+        /// Processes that have exited; the rest all started at 1.
+        exited: Vec<u32>,
     }
 
     impl Desktop for &mut FakeDesktop {
@@ -342,6 +380,9 @@ mod tests {
         }
         fn own_window(&mut self) -> Option<WindowInfo> {
             self.own.clone()
+        }
+        fn process_started(&mut self, pid: u32) -> Option<u64> {
+            (!self.exited.contains(&pid)).then_some(1)
         }
         fn move_to(&mut self, window: &WindowInfo, _: CaptureGeometry) -> WindowMoveStatus {
             self.moved.push(window.handle);
@@ -558,8 +599,27 @@ mod tests {
         broker.handle(ask(WINDOW_ACTION_MOVE, 5, 0), Some(SCREEN));
         broker.desktop.answer = Some(WindowMoveStatus::Denied);
         broker.handle(ask(WINDOW_ACTION_MOVE, 5, 1), Some(SCREEN));
-        assert!(is_followed(4_000_001));
-        assert!(!is_followed(4_000_002));
+        assert!(is_followed(4_000_001, || Some(1)));
+        assert!(!is_followed(4_000_002, || Some(1)));
+    }
+
+    #[test]
+    fn an_app_that_quit_or_whose_id_went_to_another_is_no_longer_followed() {
+        follow(4_000_011, Some(7));
+        follow(4_000_012, Some(7));
+        follow(4_000_013, None);
+        assert!(!is_followed(4_000_013, || Some(7)));
+        // Another process got the id.
+        assert!(!is_followed(4_000_011, || Some(8)));
+        assert!(!is_followed(4_000_011, || Some(7)));
+        // A fresh list forgets those that have exited.
+        let mut desktop = FakeDesktop {
+            exited: vec![4_000_012],
+            ..Default::default()
+        };
+        let mut broker = Broker::new(&mut desktop);
+        broker.handle(ask(WINDOW_ACTION_LIST, 9, 0), None);
+        assert!(!is_followed(4_000_012, || Some(7)));
     }
 
     #[test]
@@ -700,6 +760,9 @@ mod tests {
             fn own_window(&mut self) -> Option<WindowInfo> {
                 (&mut self.0).own_window()
             }
+            fn process_started(&mut self, pid: u32) -> Option<u64> {
+                (&mut self.0).process_started(pid)
+            }
             fn move_to(&mut self, w: &WindowInfo, s: CaptureGeometry) -> WindowMoveStatus {
                 (&mut self.0).move_to(w, s)
             }
@@ -725,5 +788,235 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    #[test]
+    fn soak_broker() {
+        let mut rng: u64 = 0xB20C_E200_0001;
+        let mut next_u64 = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+
+        let mut desktop = FakeDesktop {
+            windows: vec![window(1, "w1"), window(2, "w2")],
+            own: Some(window(9_999_999, "EternalMonitor")),
+            ..Default::default()
+        };
+        let mut broker = Broker::new(&mut desktop);
+
+        let mut next_handle: isize = 3;
+        let mut session_id: u32 = 1;
+        let mut current_session: Option<u32> = None;
+        let mut current_list_id: u16 = 1;
+        let mut next_event_id: u32 = 1;
+        let mut last_event_id: u32 = 1;
+        // What the iPad was shown: (session_id, list_id, handles).
+        let mut shown: Option<(u32, u16, Vec<isize>)> = None;
+        let mut move_hits: usize = 0;
+        let mut open_hits: usize = 0;
+
+        for step in 0..20_000u32 {
+            // Windows open, close and reorder on the desktop at random.
+            match next_u64() % 10 {
+                0..=2 if broker.desktop.windows.len() < 16 => {
+                    let h = next_handle;
+                    next_handle += 1;
+                    let mut w = window(h, &format!("win-{h}"));
+                    w.flags = if (next_u64() & 1) == 0 {
+                        WINDOW_ON_SCREEN
+                    } else {
+                        0
+                    };
+                    broker.desktop.windows.push(w);
+                }
+                3..=4 if !broker.desktop.windows.is_empty() => {
+                    let idx = (next_u64() as usize) % broker.desktop.windows.len();
+                    broker.desktop.windows.swap_remove(idx);
+                }
+                5 if broker.desktop.windows.len() >= 2 => {
+                    broker.desktop.windows.reverse();
+                }
+                6 => {
+                    broker.desktop.own = if (next_u64() % 4) == 0 {
+                        None
+                    } else {
+                        Some(window(9_999_999, "EternalMonitor"))
+                    };
+                }
+                7 => {
+                    broker.desktop.answer = match next_u64() % 4 {
+                        0 => Some(WindowMoveStatus::Denied),
+                        1 => Some(WindowMoveStatus::Failed),
+                        _ => None,
+                    };
+                }
+                _ => {}
+            }
+
+            // Now and then a new session id.
+            if (next_u64() % 50) == 0 {
+                session_id += 1;
+                current_list_id = 1;
+            }
+
+            // Wi-Fi's double send: a quarter of requests repeat their event_id.
+            let event_id = if (next_u64() % 4) == 0 {
+                last_event_id
+            } else {
+                next_event_id += 1;
+                last_event_id = next_event_id;
+                next_event_id
+            };
+
+            let screen = if (next_u64() % 5) == 0 {
+                None
+            } else {
+                Some(SCREEN)
+            };
+
+            let roll = next_u64() % 100;
+            let req = if roll < 35 {
+                let list_id = match next_u64() % 10 {
+                    0 => 0,
+                    1..=3 => current_list_id,
+                    _ => {
+                        current_list_id = current_list_id.wrapping_add(1).max(1);
+                        current_list_id
+                    }
+                };
+                Request {
+                    session_id,
+                    event_id,
+                    action: WINDOW_ACTION_LIST,
+                    list_id,
+                    index: 0,
+                }
+            } else if roll < 80 {
+                let list_id = match next_u64() % 10 {
+                    0 => 0,
+                    1..=2 => current_list_id.wrapping_sub(1),
+                    _ => current_list_id,
+                };
+                let index = if (next_u64() % 20) == 0 {
+                    300
+                } else {
+                    (next_u64() % 20) as u16
+                };
+                Request {
+                    session_id,
+                    event_id,
+                    action: WINDOW_ACTION_MOVE,
+                    list_id,
+                    index,
+                }
+            } else if roll < 95 {
+                let list_id = if (next_u64() % 15) == 0 {
+                    0
+                } else {
+                    1 + (next_u64() % 1000) as u16
+                };
+                Request {
+                    session_id,
+                    event_id,
+                    action: WINDOW_ACTION_OPEN_HOST,
+                    list_id,
+                    index: 0,
+                }
+            } else {
+                Request {
+                    session_id,
+                    event_id,
+                    action: 99,
+                    list_id: current_list_id,
+                    index: 0,
+                }
+            };
+
+            let moved_before = broker.desktop.moved.len();
+            let lists_before = broker.desktop.lists_made;
+            let messages = broker.handle(req, screen);
+
+            if current_session != Some(req.session_id) {
+                current_session = Some(req.session_id);
+                shown = None;
+            }
+
+            if req.action == WINDOW_ACTION_LIST && broker.desktop.lists_made > lists_before {
+                let handles = broker.desktop.windows.iter().map(|w| w.handle).collect();
+                shown = Some((req.session_id, req.list_id, handles));
+            }
+
+            // The broker keeps at most one list: the one last shown.
+            match &shown {
+                None => assert!(
+                    broker.list.is_none(),
+                    "broker.list set with nothing shown (step={step})"
+                ),
+                Some((_, lid, handles)) => {
+                    assert_eq!(
+                        broker.list.as_ref().map(|(id, ws)| (*id, ws.len())),
+                        Some((*lid, handles.len())),
+                        "broker.list differs from the list shown (step={step})"
+                    );
+                }
+            }
+
+            // An answered move or open-host carries the request's list id.
+            if req.action == WINDOW_ACTION_MOVE || req.action == WINDOW_ACTION_OPEN_HOST {
+                for msg in &messages {
+                    match msg {
+                        WindowListMessage::Moved { list_id, .. } => {
+                            assert_eq!(
+                                *list_id, req.list_id,
+                                "answer's list id differs from the request's (step={step})"
+                            );
+                        }
+                        other => {
+                            panic!("unexpected answer to move/open-host: {other:?} (step={step})")
+                        }
+                    }
+                }
+            }
+
+            // A move touches only a window from the list shown in the same session under the same id.
+            let moved_now = &broker.desktop.moved[moved_before..];
+            match req.action {
+                WINDOW_ACTION_MOVE => {
+                    if !moved_now.is_empty() {
+                        assert_eq!(moved_now.len(), 1);
+                        assert!(screen.is_some(), "moved with screen=None (step={step})");
+                        let (shown_session, shown_list_id, handles) =
+                            shown.as_ref().expect("moved a window with no list shown");
+                        assert_eq!(*shown_session, req.session_id);
+                        assert_eq!(*shown_list_id, req.list_id);
+                        assert_eq!(
+                            handles.get(usize::from(req.index)),
+                            Some(&moved_now[0]),
+                            "moved a window other than the one at the index shown (step={step})"
+                        );
+                        move_hits += 1;
+                    }
+                }
+                WINDOW_ACTION_OPEN_HOST => {
+                    if !moved_now.is_empty() {
+                        assert_eq!(moved_now, &[9_999_999]);
+                        open_hits += 1;
+                    }
+                }
+                _ => {
+                    assert!(
+                        moved_now.is_empty(),
+                        "moved a window outside move/open-host (step={step})"
+                    );
+                }
+            }
+        }
+
+        assert!(broker.desktop.lists_made > 100);
+        assert!(move_hits > 100);
+        assert!(open_hits > 50);
     }
 }

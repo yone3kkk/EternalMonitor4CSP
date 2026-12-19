@@ -184,6 +184,8 @@ const MAX_SENT: usize = 2;
 /// sends nothing either, so this is long; only a gesture held motionless
 /// for so long ends early, and lifting it then is harmless.
 const SILENT_LIMIT: Duration = Duration::from_secs(10);
+/// Most contacts ignored at once: far more than a hand puts down.
+const IGNORED_MAX: usize = 32;
 
 #[derive(Debug, Clone, Copy)]
 struct Sent {
@@ -340,7 +342,7 @@ impl FingerMachine {
                     self.ignored.retain(|&id| id != event.id);
                 }
                 if self.settings.mode == FingerMode::PenOnly || self.pen != PenState::Away || palm {
-                    self.ignored.push(event.id);
+                    self.ignore([event.id]);
                     return out;
                 }
                 self.land(event, now);
@@ -481,7 +483,7 @@ impl FingerMachine {
                 let taken = self.fingers.iter().filter(|f| !f.lifted).count();
                 if taken >= MAX_SENT || !self.settings.single_finger {
                     // A third finger, or one after its pair broke up.
-                    self.ignored.push(event.id);
+                    self.ignore([event.id]);
                     return;
                 }
                 self.fingers.push(finger);
@@ -513,10 +515,12 @@ impl FingerMachine {
                 // Without single fingers, a pair that breaks up ends; the
                 // finger left behind finishes where it is.
                 if !self.settings.single_finger {
+                    let mut ignore = Vec::new();
                     for finger in self.fingers.iter_mut().filter(|f| !f.lifted) {
                         finger.lifted = true;
-                        self.ignored.push(finger.id);
+                        ignore.push(finger.id);
                     }
+                    self.ignore(ignore);
                     self.fingers.retain(|f| f.sent.is_some());
                     self.next_down = None;
                 }
@@ -611,9 +615,20 @@ impl FingerMachine {
     }
 
     fn ignore_round(&mut self) {
-        self.ignored.extend(self.fingers.iter().map(|f| f.id));
+        let ids: Vec<u16> = self.fingers.iter().map(|f| f.id).collect();
+        self.ignore(ids);
         self.fingers.clear();
         self.reset_round();
+    }
+
+    /// Ignores `ids` until they lift, keeping only the latest
+    /// [`IGNORED_MAX`]: a lift lost over Wi-Fi would otherwise keep its id
+    /// for good. One dropped from here is no loss: a finger the machine does
+    /// not know is ignored anyway; only its `Began` would start a round.
+    fn ignore(&mut self, ids: impl IntoIterator<Item = u16>) {
+        self.ignored.extend(ids);
+        let over = self.ignored.len().saturating_sub(IGNORED_MAX);
+        self.ignored.drain(..over);
     }
 
     fn reset_round(&mut self) {
@@ -733,14 +748,24 @@ impl FingerMachine {
                 })
             })
             .collect();
-        self.ignored
-            .extend(self.fingers.iter().filter(|f| !f.lifted).map(|f| f.id));
+        let ids: Vec<u16> = self
+            .fingers
+            .iter()
+            .filter(|f| !f.lifted)
+            .map(|f| f.id)
+            .collect();
+        self.ignore(ids);
         self.reset_round();
         if frame.is_empty() {
             Vec::new()
         } else {
             vec![FingerOutput::Touch(frame)]
         }
+    }
+
+    #[cfg(test)]
+    fn ignored_len(&self) -> usize {
+        self.ignored.len()
     }
 }
 
@@ -1282,5 +1307,343 @@ mod tests {
             serde_json::from_str::<FingerSettings>(&text).unwrap(),
             FingerSettings::default()
         );
+    }
+
+    /// A deterministic pseudo-random generator (xorshift64).
+    struct SoakRng(u64);
+
+    impl SoakRng {
+        fn new(seed: u64) -> Self {
+            Self(seed)
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+
+        fn range(&mut self, bound: u64) -> u64 {
+            self.next_u64() % bound
+        }
+
+        fn chance(&mut self, num: u64, den: u64) -> bool {
+            self.range(den) < num
+        }
+    }
+
+    /// Checks frames against Windows' touch contact rules.
+    struct TouchModel {
+        down: [bool; 2],
+    }
+
+    impl TouchModel {
+        fn new() -> Self {
+            Self { down: [false; 2] }
+        }
+
+        fn apply(&mut self, outputs: &[FingerOutput]) {
+            for output in outputs {
+                let FingerOutput::Touch(frame) = output else {
+                    continue;
+                };
+                assert!(
+                    frame.len() <= 2,
+                    "more than 2 slots in one frame: {frame:?}"
+                );
+                let mut seen = [false; 2];
+                for c in frame {
+                    assert!(c.slot < 2, "slot out of range (0..2): {c:?}");
+                    let idx = c.slot as usize;
+                    assert!(!seen[idx], "a slot twice in one frame: {frame:?}");
+                    seen[idx] = true;
+                    match c.edge {
+                        TouchEdge::Down => {
+                            assert!(!self.down[idx], "Down for a slot already down: {frame:?}");
+                            self.down[idx] = true;
+                        }
+                        TouchEdge::Move => {
+                            assert!(self.down[idx], "Move for a slot not down: {frame:?}");
+                        }
+                        TouchEdge::Up | TouchEdge::Cancel => {
+                            assert!(
+                                self.down[idx],
+                                "{:?} for a slot not down: {frame:?}",
+                                c.edge
+                            );
+                            self.down[idx] = false;
+                        }
+                    }
+                }
+            }
+        }
+
+        fn any_down(&self) -> bool {
+            self.down[0] || self.down[1]
+        }
+    }
+
+    struct ActiveContact {
+        id: u16,
+        x: i32,
+        y: i32,
+        radius_pt: f32,
+    }
+
+    /// Ticks at `due()` while it is no later than `until`, checking that each tick moves it on (no busy spin).
+    fn tick_until(m: &mut FingerMachine, model: &mut TouchModel, until: Instant) {
+        let mut ticks = 0u32;
+        while let Some(at) = m.due().filter(|&at| at <= until) {
+            let out = m.tick(at);
+            model.apply(&out);
+            let next = m.due();
+            assert!(
+                next.is_none_or(|n| n > at),
+                "due() did not move on after tick({at:?}): {next:?}"
+            );
+            ticks += 1;
+            assert!(ticks < 10_000, "too many ticks in one step: {ticks}");
+        }
+    }
+
+    fn run_finger_soak(seed: u64, check_ignored_bound: bool) {
+        let start = Instant::now();
+        let mut elapsed_ms: u64 = 0;
+        let mut rng = SoakRng::new(seed);
+        let mut settings = FingerSettings::default();
+        let mut m = FingerMachine::new(settings);
+        let mut model = TouchModel::new();
+        let mut active: Vec<ActiveContact> = Vec::new();
+        // Start near the end so the u16 ids wrap early.
+        let mut next_id: u16 = 65_500;
+
+        let mut step = 0u32;
+        while elapsed_ms < 3_600_000 && step < 20_000 {
+            step += 1;
+
+            // Every 60 steps, 11 s without input: no contact may be left.
+            if step.is_multiple_of(60) {
+                active.clear();
+                elapsed_ms += 11_000;
+                let now = start + Duration::from_millis(elapsed_ms);
+                tick_until(&mut m, &mut model, now);
+                assert!(
+                    !model.any_down(),
+                    "a slot still down after 11 s without input (step={step})"
+                );
+                assert!(
+                    !m.touching(),
+                    "touching() still true after 11 s without input (step={step})"
+                );
+                if check_ignored_bound {
+                    assert!(
+                        m.ignored_len() <= IGNORED_MAX,
+                        "ignored grew past 32: {} (step={step})",
+                        m.ignored_len()
+                    );
+                }
+                continue;
+            }
+
+            let dt_ms = if active.is_empty() {
+                400 + rng.range(2_400)
+            } else {
+                5 + rng.range(55)
+            };
+            elapsed_ms += dt_ms;
+            let now = start + Duration::from_millis(elapsed_ms);
+            tick_until(&mut m, &mut model, now);
+
+            let roll = rng.range(100);
+            if roll < 20 && active.is_empty() {
+                // 2〜3本指の同時着地（タップまたはパン/ピンチの開始）。
+                let count = 2 + rng.range(2) as usize;
+                let quick_tap = rng.chance(1, 3);
+                for _ in 0..count {
+                    let id = next_id;
+                    next_id = next_id.wrapping_add(1);
+                    let x = 200 + rng.range(1600) as i32;
+                    let y = 200 + rng.range(1000) as i32;
+                    let radius_pt = 10.0 + rng.range(15) as f32;
+                    let t = start + Duration::from_millis(elapsed_ms);
+                    tick_until(&mut m, &mut model, t);
+                    let out = m.finger(
+                        FingerEvent {
+                            id,
+                            phase: Began,
+                            at: (x, y),
+                            radius_pt,
+                        },
+                        t,
+                    );
+                    model.apply(&out);
+                    active.push(ActiveContact {
+                        id,
+                        x,
+                        y,
+                        radius_pt,
+                    });
+                    elapsed_ms += rng.range(15);
+                }
+                if quick_tap {
+                    elapsed_ms += 40 + rng.range(100);
+                    let t = start + Duration::from_millis(elapsed_ms);
+                    tick_until(&mut m, &mut model, t);
+                    for c in active.drain(..) {
+                        let out = m.finger(
+                            FingerEvent {
+                                id: c.id,
+                                phase: Ended,
+                                at: (c.x + 2, c.y - 1),
+                                radius_pt: c.radius_pt,
+                            },
+                            t,
+                        );
+                        model.apply(&out);
+                    }
+                }
+            } else if roll < 42 && active.len() < 4 {
+                // One finger or a palm lands.
+                let id = next_id;
+                next_id = next_id.wrapping_add(1);
+                let is_palm = rng.chance(1, 5);
+                let radius_pt = if is_palm {
+                    settings.palm_radius_pt + 10.0 + rng.range(40) as f32
+                } else {
+                    8.0 + rng.range(20) as f32
+                };
+                let x = 100 + rng.range(1800) as i32;
+                let y = 100 + rng.range(1200) as i32;
+                let out = m.finger(
+                    FingerEvent {
+                        id,
+                        phase: Began,
+                        at: (x, y),
+                        radius_pt,
+                    },
+                    now,
+                );
+                model.apply(&out);
+                active.push(ActiveContact {
+                    id,
+                    x,
+                    y,
+                    radius_pt,
+                });
+            } else if roll < 68 && !active.is_empty() {
+                // A contact moves (rarely growing to a palm).
+                let idx = rng.range(active.len() as u64) as usize;
+                let dx = rng.range(121) as i32 - 60;
+                let dy = rng.range(121) as i32 - 60;
+                active[idx].x = (active[idx].x + dx).clamp(0, 4000);
+                active[idx].y = (active[idx].y + dy).clamp(0, 3000);
+                if rng.chance(1, 20) {
+                    active[idx].radius_pt = settings.palm_radius_pt + 20.0;
+                }
+                let c = &active[idx];
+                let out = m.finger(
+                    FingerEvent {
+                        id: c.id,
+                        phase: Moved,
+                        at: (c.x, c.y),
+                        radius_pt: c.radius_pt,
+                    },
+                    now,
+                );
+                model.apply(&out);
+            } else if roll < 88 && !active.is_empty() {
+                // A lift, a cancel, or a lift lost entirely (both copies dropped).
+                let idx = rng.range(active.len() as u64) as usize;
+                let c = active.swap_remove(idx);
+                let lift_kind = rng.range(20);
+                if lift_kind == 0 {
+                    // Lost lift: no Ended at all.
+                } else if lift_kind <= 3 {
+                    let out = m.finger(
+                        FingerEvent {
+                            id: c.id,
+                            phase: Cancelled,
+                            at: (c.x, c.y),
+                            radius_pt: c.radius_pt,
+                        },
+                        now,
+                    );
+                    model.apply(&out);
+                } else {
+                    let out = m.finger(
+                        FingerEvent {
+                            id: c.id,
+                            phase: Ended,
+                            at: (c.x, c.y),
+                            radius_pt: c.radius_pt,
+                        },
+                        now,
+                    );
+                    model.apply(&out);
+                }
+            } else if roll < 94 {
+                // The pen state changes.
+                let pen = match rng.range(4) {
+                    0 => PenState::Hover,
+                    1 => PenState::Contact,
+                    _ => PenState::Away,
+                };
+                let out = m.pen(pen, now);
+                model.apply(&out);
+            } else if roll < 98 {
+                // Settings change (single_finger or the mode).
+                settings.single_finger = rng.chance(1, 2);
+                settings.mode = match rng.range(8) {
+                    0 => FingerMode::Hover,
+                    1 => FingerMode::PenOnly,
+                    _ => FingerMode::Canvas,
+                };
+                let out = m.set_settings(settings, now);
+                model.apply(&out);
+            } else {
+                // cancel_all, as a session reset.
+                let out = m.cancel_all(now);
+                model.apply(&out);
+                active.clear();
+            }
+
+            if check_ignored_bound {
+                assert!(
+                    m.ignored_len() <= IGNORED_MAX,
+                    "ignored grew past 32: {} (step={step})",
+                    m.ignored_len()
+                );
+            }
+        }
+
+        // End with 11 s without input and check nothing is left.
+        elapsed_ms += 11_000;
+        let end = start + Duration::from_millis(elapsed_ms);
+        tick_until(&mut m, &mut model, end);
+        assert!(
+            !model.any_down(),
+            "a slot still down after the final 11 s without input"
+        );
+        assert!(
+            !m.touching(),
+            "touching() still true after the final 11 s without input"
+        );
+        assert!(
+            elapsed_ms >= 3_600_000,
+            "less than an hour of virtual time: {elapsed_ms} ms"
+        );
+    }
+
+    #[test]
+    fn soak_finger_machine_invariants() {
+        run_finger_soak(0x5EED_F1A6_0001, false);
+    }
+
+    #[test]
+    fn soak_finger_machine_ignored_bounded() {
+        run_finger_soak(0x5EED_F1A6_0002, true);
     }
 }

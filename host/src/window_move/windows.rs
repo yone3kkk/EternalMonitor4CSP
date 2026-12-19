@@ -116,6 +116,10 @@ impl Desktop for WindowsDesktop {
         })
     }
 
+    fn process_started(&mut self, pid: u32) -> Option<u64> {
+        process_started(pid)
+    }
+
     fn move_to(&mut self, info: &WindowInfo, screen: CaptureGeometry) -> WindowMoveStatus {
         let window = HWND(info.handle as *mut _);
         let mut pid = 0;
@@ -244,6 +248,28 @@ fn title_of(window: HWND) -> Option<String> {
     let title = String::from_utf16_lossy(&text[..usize::try_from(length).ok()?]);
     let title = title.trim();
     (!title.is_empty()).then(|| title.to_string())
+}
+
+/// When a running process started, as a FILETIME; None once it has exited
+/// or cannot be read.
+fn process_started(pid: u32) -> Option<u64> {
+    use windows::Win32::Foundation::{FILETIME, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes};
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut code = 0;
+    let running =
+        unsafe { GetExitCodeProcess(process, &mut code) }.is_ok() && code == STILL_ACTIVE.0 as u32;
+    let (mut created, mut exited, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    let read =
+        unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) };
+    let _ = unsafe { CloseHandle(process) };
+    (running && read.is_ok())
+        .then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
 }
 
 /// The program's file name without `.exe`.
@@ -514,7 +540,7 @@ fn follow_one(window: HWND) -> bool {
     unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
     let shape = shape_of(window, title_of(window).is_some());
     let on = |w: HWND| unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) } == target;
-    let followed = super::is_followed(pid);
+    let followed = super::is_followed(pid, || process_started(pid));
     let owner_here = on(root);
     if !super::follows(&shape, followed, false, owner_here) {
         return false;
