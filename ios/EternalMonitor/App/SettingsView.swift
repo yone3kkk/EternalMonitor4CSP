@@ -17,10 +17,31 @@ struct SettingsView: View {
         return "\(version) (\(build))"
     }
 
+    /// Fork: why the last ask to open the PC app's window here failed.
+    private var hostWindowProblem: String? {
+        switch connectionManager.hostWindowOpener.state {
+        case .idle, .opening, .done(.moved):
+            return nil
+        case .unanswered:
+            return L("The PC did not say whether its app's window opened.")
+        case .done(.noScreen):
+            return L("The PC is not showing anything on this screen right now.")
+        case .done(.gone), .done(.denied), .done(.failed):
+            return L("The PC could not show its app's window on this screen.")
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
                 Form {
+                    // Fork: why the PC app's window did not open here.
+                    if let problem = hostWindowProblem {
+                        Section {
+                            Label(problem, systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                        }
+                    }
                     // Keep Frame Rate, Play PC audio and Allow USB within the first
                     // screen of the sheet; UI tests toggle them without scrolling.
                     Section {
@@ -287,6 +308,20 @@ struct SettingsView: View {
             .navigationTitle(L("Settings"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                // Fork: the PC app's tray stays on the PC's main monitor,
+                // out of reach from here (`HostWindowOpener`).
+                if connectionManager.sessionHasWindows {
+                    ToolbarItem(placement: .topBarLeading) {
+                        if connectionManager.hostWindowOpener.waiting {
+                            ProgressView()
+                        } else {
+                            Button(L("Open PC app settings")) { connectionManager.openHostWindow() }
+                                .font(.app(16, .regular, relativeTo: .body))
+                                .foregroundStyle(Theme.accent)
+                                .accessibilityIdentifier("settings.openHostWindow")
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(L("Done")) { dismiss() }
                         .font(.app(16, .semibold, relativeTo: .body))
@@ -297,6 +332,11 @@ struct SettingsView: View {
             .toolbarBackground(Theme.canvas, for: .navigationBar)
             .tint(Theme.accent)
             .feedbackSheet($feedbackRequest)
+        }
+        .onAppear { connectionManager.resetHostWindow() }
+        .onChange(of: connectionManager.hostWindowOpener.state) { _, state in
+            // Out of the way of the window that just opened here.
+            if state == .done(.moved) { dismiss() }
         }
         .presentationBackground(Theme.canvas)
     }

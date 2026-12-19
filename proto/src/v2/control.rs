@@ -112,9 +112,15 @@ pub const PENCIL_ACTION_SQUEEZE: u16 = 2;
 /// answers with [`PacketType::WindowList`] messages ([`WindowListMessage`]).
 /// Asking again with the same id resends the same list, so a lost entry is
 /// fetched again without the indices shifting under the iPad.
+///
+/// [`WINDOW_ACTION_OPEN_HOST`] needs no list: the host shows its own
+/// window, even from the tray, on the iPad's screen and answers with a
+/// [`WindowListMessage::Moved`] carrying the request's `x_norm` and index 0.
+/// Asking again only brings it to the front again.
 pub const HOSTCAP_WINDOWS: u16 = 1 << 13;
 pub const WINDOW_ACTION_LIST: u16 = 1;
 pub const WINDOW_ACTION_MOVE: u16 = 2;
+pub const WINDOW_ACTION_OPEN_HOST: u16 = 3;
 /// Layout version of a [`PacketType::WindowList`] body.
 pub const WINDOW_LIST_VERSION: u8 = 1;
 /// Most windows one list holds; the rest are left out.

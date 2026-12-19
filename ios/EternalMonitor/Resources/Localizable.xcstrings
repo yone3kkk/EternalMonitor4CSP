@@ -9878,6 +9878,57 @@
         }
       }
     },
+    "Open PC app settings" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open PC app settings"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PC のアプリの設定を開く"
+          }
+        }
+      }
+    },
+    "The PC could not show its app's window on this screen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The PC could not show its app's window on this screen."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PC はアプリのウィンドウをこの画面に出せませんでした。"
+          }
+        }
+      }
+    },
+    "The PC did not say whether its app's window opened." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The PC did not say whether its app's window opened."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PC からアプリのウィンドウが開いたかどうかの返事がありませんでした。"
+          }
+        }
+      }
+    },
     "The PC is not showing anything on this screen right now." : {
       "extractionState" : "manual",
       "localizations" : {

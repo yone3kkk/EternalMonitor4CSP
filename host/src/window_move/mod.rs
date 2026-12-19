@@ -21,7 +21,7 @@
 
 use eternal_wire::v2::control::{
     window_list_messages, WindowListMessage, WindowMoveStatus, WINDOW_ACTION_LIST,
-    WINDOW_ACTION_MOVE,
+    WINDOW_ACTION_MOVE, WINDOW_ACTION_OPEN_HOST,
 };
 
 use crate::input::CaptureGeometry;
@@ -117,6 +117,8 @@ pub trait Desktop {
     /// The windows a person would pick from, front-most first. `screen` is
     /// the iPad's screen, to mark the windows already on it.
     fn windows(&mut self, screen: Option<CaptureGeometry>) -> Vec<WindowInfo>;
+    /// This app's own main window, shown or hidden in the tray.
+    fn own_window(&mut self) -> Option<WindowInfo>;
     /// Moves `window` onto `screen` and brings it to the front.
     fn move_to(&mut self, window: &WindowInfo, screen: CaptureGeometry) -> WindowMoveStatus;
 }
@@ -207,6 +209,26 @@ impl<D: Desktop> Broker<D> {
                     status,
                 }]
             }
+            // Someone looking only at the iPad cannot reach the tray, which
+            // stays on the PC's main monitor. The list is left as it was.
+            WINDOW_ACTION_OPEN_HOST => {
+                let status = match screen {
+                    None => WindowMoveStatus::NoScreen,
+                    Some(screen) => match self.desktop.own_window() {
+                        Some(window) => self.desktop.move_to(&window, screen),
+                        None => WindowMoveStatus::Failed,
+                    },
+                };
+                tracing::info!(
+                    ?status,
+                    "Opened this app's window on the iPad's screen as asked"
+                );
+                vec![WindowListMessage::Moved {
+                    list_id: request.list_id,
+                    index: 0,
+                    status,
+                }]
+            }
             _ => Vec::new(),
         }
     }
@@ -274,6 +296,9 @@ impl Desktop for SystemDesktop {
     fn windows(&mut self, _: Option<CaptureGeometry>) -> Vec<WindowInfo> {
         Vec::new()
     }
+    fn own_window(&mut self) -> Option<WindowInfo> {
+        None
+    }
     fn move_to(&mut self, _: &WindowInfo, _: CaptureGeometry) -> WindowMoveStatus {
         WindowMoveStatus::Failed
     }
@@ -307,12 +332,16 @@ mod tests {
         lists_made: usize,
         moved: Vec<isize>,
         answer: Option<WindowMoveStatus>,
+        own: Option<WindowInfo>,
     }
 
     impl Desktop for &mut FakeDesktop {
         fn windows(&mut self, _: Option<CaptureGeometry>) -> Vec<WindowInfo> {
             self.lists_made += 1;
             self.windows.clone()
+        }
+        fn own_window(&mut self) -> Option<WindowInfo> {
+            self.own.clone()
         }
         fn move_to(&mut self, window: &WindowInfo, _: CaptureGeometry) -> WindowMoveStatus {
             self.moved.push(window.handle);
@@ -336,6 +365,13 @@ mod tests {
         width: 2360,
         height: 1640,
     };
+
+    fn status(messages: Vec<WindowListMessage>) -> WindowMoveStatus {
+        match messages.as_slice() {
+            [WindowListMessage::Moved { status, .. }] => *status,
+            other => panic!("{other:?}"),
+        }
+    }
 
     fn ask(action: u16, list_id: u16, index: u16) -> Request {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
@@ -404,10 +440,6 @@ mod tests {
         };
         let mut broker = Broker::new(&mut desktop);
         broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), Some(SCREEN));
-        let status = |messages: Vec<WindowListMessage>| match messages.as_slice() {
-            [WindowListMessage::Moved { status, .. }] => *status,
-            other => panic!("{other:?}"),
-        };
         assert_eq!(
             status(broker.handle(ask(WINDOW_ACTION_MOVE, 4, 0), Some(SCREEN))),
             WindowMoveStatus::Gone
@@ -601,6 +633,48 @@ mod tests {
     }
 
     #[test]
+    fn opening_this_app_moves_its_own_window_and_leaves_the_list_alone() {
+        let mut desktop = FakeDesktop {
+            windows: vec![window(1, "a")],
+            own: Some(window(9, "EternalMonitor")),
+            ..Default::default()
+        };
+        let mut broker = Broker::new(&mut desktop);
+        broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), Some(SCREEN));
+        let answer = broker.handle(ask(WINDOW_ACTION_OPEN_HOST, 700, 0), Some(SCREEN));
+        assert_eq!(
+            answer,
+            vec![WindowListMessage::Moved {
+                list_id: 700,
+                index: 0,
+                status: WindowMoveStatus::Moved,
+            }]
+        );
+        // The list shown before still picks what it showed.
+        broker.handle(ask(WINDOW_ACTION_MOVE, 5, 0), Some(SCREEN));
+        drop(broker);
+        assert_eq!(desktop.moved, vec![9, 1]);
+    }
+
+    #[test]
+    fn opening_this_app_with_nothing_on_the_ipad_or_no_window_says_why() {
+        let mut desktop = FakeDesktop::default();
+        let mut broker = Broker::new(&mut desktop);
+        assert_eq!(
+            status(broker.handle(ask(WINDOW_ACTION_OPEN_HOST, 700, 0), Some(SCREEN))),
+            WindowMoveStatus::Failed
+        );
+        desktop.own = Some(window(9, "EternalMonitor"));
+        let mut broker = Broker::new(&mut desktop);
+        assert_eq!(
+            status(broker.handle(ask(WINDOW_ACTION_OPEN_HOST, 701, 0), None)),
+            WindowMoveStatus::NoScreen
+        );
+        drop(broker);
+        assert!(desktop.moved.is_empty());
+    }
+
+    #[test]
     fn an_empty_desktop_still_answers() {
         let mut desktop = FakeDesktop::default();
         let mut broker = Broker::new(&mut desktop);
@@ -622,6 +696,9 @@ mod tests {
         impl Desktop for Shared {
             fn windows(&mut self, s: Option<CaptureGeometry>) -> Vec<WindowInfo> {
                 (&mut self.0).windows(s)
+            }
+            fn own_window(&mut self) -> Option<WindowInfo> {
+                (&mut self.0).own_window()
             }
             fn move_to(&mut self, w: &WindowInfo, s: CaptureGeometry) -> WindowMoveStatus {
                 (&mut self.0).move_to(w, s)

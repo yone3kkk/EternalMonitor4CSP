@@ -522,6 +522,37 @@ final class ConnectionManager: ObservableObject {
         // Kept even when nothing shown changed: the picker gathers a list
         // one entry at a time.
         windowPicker.receive(message)
+        // Each keeps to its own ids, so only one of them takes an answer.
+        var opener = hostWindowOpener
+        if opener.receive(message) { hostWindowOpener = opener }
+    }
+
+    // MARK: - Fork: opening the PC app's own window here
+
+    /// Whether the PC is opening its app's window here (`HostWindowOpener`).
+    @Published private(set) var hostWindowOpener = HostWindowOpener()
+    private var hostWindowOpenerTask: Task<Void, Never>?
+
+    func openHostWindow() {
+        sendInputs(hostWindowOpener.open(nowUs: ControlChannel.clientNowUs()))
+        hostWindowOpenerTask?.cancel()
+        hostWindowOpenerTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                guard let self, !Task.isCancelled, self.hostWindowOpener.waiting else { return }
+                var opener = self.hostWindowOpener
+                let (changed, events) = opener.tick(nowUs: ControlChannel.clientNowUs())
+                if changed || !events.isEmpty { self.hostWindowOpener = opener }
+                self.sendInputs(events)
+            }
+        }
+    }
+
+    /// Forgets the last outcome, so Settings opens without an old problem.
+    func resetHostWindow() {
+        hostWindowOpener.reset()
+        hostWindowOpenerTask?.cancel()
+        hostWindowOpenerTask = nil
     }
 
     /// Asks again for what the PC's answer lost, until it all came or the
@@ -2249,6 +2280,7 @@ final class ConnectionManager: ObservableObject {
         hostInfo = nil
         hostStreamConfig = nil
         closeWindowList()
+        resetHostWindow()
         UIApplication.shared.isIdleTimerDisabled = false
     }
 

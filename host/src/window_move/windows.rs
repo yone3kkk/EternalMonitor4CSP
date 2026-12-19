@@ -22,11 +22,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, InternalGetWindowText, IsHungAppWindow, IsIconic, IsWindow,
     IsWindowVisible, IsZoomed, SetWindowPos, ShowWindow, GWL_EXSTYLE, GW_OWNER, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_MAXIMIZE, SW_RESTORE, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
+    SWP_NOZORDER, SW_MAXIMIZE, SW_RESTORE, SW_SHOW, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
     WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 pub struct WindowsDesktop;
+
+/// The title of this app's main window (`gui`), as `single_instance` also
+/// finds it.
+const OWN_TITLE: &str = "EternalMonitor";
 
 impl Desktop for WindowsDesktop {
     fn windows(&mut self, screen: Option<CaptureGeometry>) -> Vec<WindowInfo> {
@@ -77,6 +81,41 @@ impl Desktop for WindowsDesktop {
             .collect()
     }
 
+    fn own_window(&mut self) -> Option<WindowInfo> {
+        struct Search {
+            pid: u32,
+            found: Option<HWND>,
+        }
+        unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> BOOL {
+            let search = unsafe { &mut *(data.0 as *mut Search) };
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+            // The main window keeps the app's name as its title; the tray's
+            // popups and notices are untitled or named otherwise.
+            if pid == search.pid
+                && owner_of(window).is_none()
+                && title_of(window).as_deref() == Some(OWN_TITLE)
+            {
+                search.found = Some(window);
+                return BOOL(0);
+            }
+            TRUE
+        }
+        let mut search = Search {
+            pid: std::process::id(),
+            found: None,
+        };
+        // Hidden in the tray, it is still a top-level window to find.
+        let _ = unsafe { EnumWindows(Some(visit), LPARAM(&mut search as *mut _ as isize)) };
+        search.found.map(|window| WindowInfo {
+            handle: window.0 as isize,
+            pid: search.pid,
+            flags: 0,
+            app: OWN_TITLE.to_string(),
+            title: OWN_TITLE.to_string(),
+        })
+    }
+
     fn move_to(&mut self, info: &WindowInfo, screen: CaptureGeometry) -> WindowMoveStatus {
         let window = HWND(info.handle as *mut _);
         let mut pid = 0;
@@ -118,6 +157,12 @@ impl Desktop for WindowsDesktop {
             }
         } else if minimized {
             let _ = unsafe { ShowWindow(window, SW_RESTORE) };
+        }
+        // Only this app's own window, closed to the tray, is hidden here:
+        // the tray minimizes before hiding, so the restore above showed it,
+        // but nothing else may rely on that.
+        if !unsafe { IsWindowVisible(window) }.as_bool() {
+            let _ = unsafe { ShowWindow(window, SW_SHOW) };
         }
         crate::input::windows_inject::activate_app_window(info.handle);
         if unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) } == target {
