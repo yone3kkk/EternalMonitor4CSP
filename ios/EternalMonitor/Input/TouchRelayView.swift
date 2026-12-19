@@ -79,6 +79,8 @@ final class RelayTouchUIView: UIView {
     /// EternalMonitor4CSP fork: Pencil samples waiting for their measured force.
     private var forceHold = PencilForceHold()
     private var forceTimer: DispatchWorkItem?
+    /// Fork: the measured barrel roll, for samples whose roll is estimated.
+    private var roll = PenRollTracker()
     private var fingers = FingerRelayMachine<ObjectIdentifier>()
     private var pencilActions = PencilActionRelay()
     private lazy var pencilInteraction: UIPencilInteraction = {
@@ -566,6 +568,10 @@ final class RelayTouchUIView: UIView {
         let now = ControlChannel.clientNowUs()
         var events: [WireInputEvent] = []
         for touch in touches where touch.type == .pencil {
+            if #available(iOS 17.5, *), penRollToHost,
+               !touch.estimatedPropertiesExpectingUpdates.contains(.roll) {
+                roll.updated(touch.rollAngle)
+            }
             guard let index = touch.estimationUpdateIndex?.intValue,
                   !touch.estimatedPropertiesExpectingUpdates.contains(.force) else { continue }
             events += forceHold.update(index: index,
@@ -598,7 +604,10 @@ final class RelayTouchUIView: UIView {
         }
         guard let point = point(location) else { return nil }
         var roll: CGFloat?
-        if #available(iOS 17.5, *), penRollToHost { roll = touch.rollAngle }
+        if #available(iOS 17.5, *), penRollToHost {
+            roll = self.roll.sample(touch.rollAngle,
+                pending: touch.estimatedPropertiesExpectingUpdates.contains(.roll))
+        }
         return PencilReading(point: point, force: touch.force, maximumForce: touch.maximumPossibleForce,
             altitude: touch.altitudeAngle, azimuth: touch.azimuthAngle(in: self), roll: roll,
             timeUs: UInt64(max(0, touch.timestamp) * 1_000_000))
@@ -608,7 +617,7 @@ final class RelayTouchUIView: UIView {
         guard active, nativePenSupported, !pencil.isDown else { return }
         if (gesture.state == .began || gesture.state == .changed), let point = point(gesture.location(in: self)) {
             var roll: CGFloat?
-            if #available(iOS 17.5, *), penRollToHost { roll = gesture.rollAngle }
+            if #available(iOS 17.5, *), penRollToHost { roll = self.roll.hover(gesture.rollAngle) }
             // Behind a stroke end still held for its samples' force.
             sendPencil(pencil.hover(PencilReading(point: point, force: 0, maximumForce: 1,
                 altitude: gesture.altitudeAngle, azimuth: gesture.azimuthAngle(in: self), roll: roll,

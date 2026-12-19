@@ -58,6 +58,40 @@ func penRollDegX10(radians: Double) -> UInt16? {
     return UInt16(wrapped < 0 ? wrapped + 3600 : wrapped) % 3600
 }
 
+/// EternalMonitor4CSP fork: the barrel roll to send. iPadOS first gives a
+/// Pencil Pro sample an estimated roll, 0 on the owner's iPad for every
+/// sample (2026-12-20, 6140 of 6140), and the measured one later over
+/// Bluetooth (`touchesEstimatedPropertiesUpdated`, WWDC24 "Squeeze the most
+/// out of Apple Pencil"). A sent sample cannot be taken back, and the roll
+/// turns slowly, so a sample still waiting goes with the last measured roll.
+struct PenRollTracker {
+    private(set) var measured: CGFloat?
+
+    /// A touch sample's roll; `pending` while iPadOS will still update it.
+    mutating func sample(_ roll: CGFloat, pending: Bool) -> CGFloat {
+        guard pending else {
+            measured = roll
+            return roll
+        }
+        return measured ?? roll
+    }
+
+    /// A sample's measured roll, arriving after the sample.
+    mutating func updated(_ roll: CGFloat) {
+        measured = roll
+    }
+
+    /// A hovering pencil's roll, which iPadOS never updates. A zero reads as
+    /// "not known yet" while a measured roll is at hand.
+    mutating func hover(_ roll: CGFloat) -> CGFloat {
+        if roll != 0 {
+            measured = roll
+            return roll
+        }
+        return measured ?? roll
+    }
+}
+
 /// Independent from finger gestures, which must never end a Pencil stroke.
 struct PencilRelayMachine {
     private(set) var isDown = false
