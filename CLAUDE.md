@@ -21,7 +21,7 @@
 |---|---|
 | メイン機 | Windows 11 Pro、RTX 3060。Claude Code はこの機械で動かす |
 | サブ機 | Windows 11 Home（フェーズ2で確認） |
-| iPad | iPad Pro と Apple Pencil Pro / 第2世代 |
+| iPad | iPad Pro と Apple Pencil Pro（第2世代は持っていない） |
 | Mac | なし（購入予定なし）。iOS のビルドは GitHub Actions の macOS ランナーで行う |
 | iPad へのインストール | AltStore Classic ＋ Windows の AltServer（無料 Apple ID、7日ごとに再署名。同じ Wi-Fi で AltServer が動いていれば自動更新） |
 | 仮想ディスプレイ | 既存の Virtual Display Driver（MikeTheTech、`C:\VirtualDisplayDriver`）を EternalMonitor と共有 |

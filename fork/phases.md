@@ -85,6 +85,7 @@ fork 専用の資料。フェーズを進めるとき・完了を判断すると
   - 消しゴムとの切り替えは、E を押したままにし、次のダブルタップで離す（案1。2026-12-16 に PC 版クリスタで測定。結果は `fork/probes/csp-gesture-probe/README.md`）。押す前のツールに正しく戻る。0.5 秒以下で離すと消しゴムのままになるので、押してから 1 秒たつまでは離さない。接続が切れたとき・ホストを終了するときは必ず離す。
 - バレルロール（Apple Pencil Pro）：PC 版クリスタには「ペン軸の回転」という入力がある（サブツール詳細 → ブラシ先端 → 向きの影響元設定）。iPad の `rollAngle` を Windows のペン入力の回転（`PEN_MASK_ROTATION`）として送れば使える見込み。合成ペンの回転をクリスタが読むかは、2026-12-19 に probe（`pen-roll`）で確かめた：**読む**（平たい先端が回転どおりに回る。結果は `fork/probes/csp-gesture-probe/README.md`）。回る向き（`rollAngle` の符号）は実機で確かめる。
 - 実装（2026-12-19）：プロトコル（入力の種類 8、input_ver 3 の回転、`HOSTCAP_PENCIL_ACTIONS`・`HOSTCAP_PEN_ROLL`）、ホスト（`host/src/input/pencil_actions.rs`、設定ページの「Apple Pencil（EternalMonitor4CSP）」）、iPad（`PencilActionRelay.swift`、`TouchRelayView` の `UIPencilInteraction`）。設計は `docs/decisions.md` の「Fork decisions」2026-12-19。実機での確認手順は `fork/test-phase1.6.md`。
+- 実機確認 1 回目（2026-12-20、ビルド 1007）：ダブルタップ・スクイーズはホストに届いた。回転は効かなかった。ホストを `ETERNAL_INPUT_RECORDER_LOG=1` で動かして記録すると、Pencil Pro のペンのサンプル 6140 件すべてが回転 0 だった（傾きは変わっていた）。iPadOS は回転を最初は推定値で渡し、測った値はあとから `touchesEstimatedPropertiesUpdated` で届く（WWDC24）。届いた値を覚えておき、推定のままのサンプルはその値で送るように直した（`PenRollTracker`）。次のビルドで確かめる。
 - 完了条件：メイン機の PC 版クリスタで、次ができる。
   - ダブルタップで消しゴムになり、もう一度のダブルタップで元のツールに戻る
   - スクイーズでクイックアクセスがペン先に開く
