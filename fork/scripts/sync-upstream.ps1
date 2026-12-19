@@ -7,13 +7,18 @@
   upstream's workflows stay disabled. Stops on the first conflict and leaves
   it for you to resolve (rerere remembers the resolution next time).
   -DryRun only reports what upstream changed.
+  -Ref picks what to bring in (default upstream/main). Upstream cuts releases
+  on tags that main does not always contain yet, so pass a tag such as v0.3.7
+  to bring in a release.
 .EXAMPLE
   pwsh fork/scripts/sync-upstream.ps1 -DryRun
   pwsh fork/scripts/sync-upstream.ps1
   pwsh fork/scripts/sync-upstream.ps1 -Branches feature/palm-rejection
+  pwsh fork/scripts/sync-upstream.ps1 -Ref v0.3.7
 #>
 param(
     [string[]]$Branches,
+    [string]$Ref = 'upstream/main',
     [switch]$SkipTests,
     [switch]$DryRun
 )
@@ -34,11 +39,11 @@ if (-not $Branches) {
 }
 
 Invoke-Git @('fetch', 'upstream', '--quiet') | Out-Null
-$count = [int](Invoke-Git @('rev-list', '--count', 'main..upstream/main'))
-$files = @((Invoke-Git @('diff', '--name-only', 'main', 'upstream/main')) -split "`n" | Where-Object { $_ })
+$count = [int](Invoke-Git @('rev-list', '--count', "main..$Ref"))
+$files = @((Invoke-Git @('diff', '--name-only', 'main', $Ref)) -split "`n" | Where-Object { $_ })
 # Fork-only files show up as "deleted" in this diff; they are not upstream changes.
 $files = @($files | Where-Object { $_ -notmatch '^(CLAUDE\.md|fork/|\.github/workflows/ipa-unsigned\.yml)' })
-$version = (Invoke-Logged 'git' @('describe', '--tags', '--abbrev=0', '--match', 'v*', 'upstream/main')).Output
+$version = (Invoke-Logged 'git' @('describe', '--tags', '--abbrev=0', '--match', 'v*', $Ref)).Output
 
 $report = @("本家の新しいコミット: $count 件$(if ($version) { "（最新タグ $version）" })")
 $watch = [ordered]@{
@@ -61,9 +66,9 @@ if ($DryRun -or $count -eq 0) {
 
 # 1. main
 Invoke-Git @('switch', '--quiet', 'main') | Out-Null
-$ff = Invoke-Logged 'git' @('merge', '--ff-only', 'upstream/main')
+$ff = Invoke-Logged 'git' @('merge', '--ff-only', $Ref)
 if ($ff.Code -ne 0) {
-    $m = Invoke-Logged 'git' @('merge', '--no-ff', '--no-edit', '-m', "Merge upstream $version into fork main", 'upstream/main')
+    $m = Invoke-Logged 'git' @('merge', '--no-ff', '--no-edit', '-m', "Merge upstream $version into fork main", $Ref)
     if ($m.Code -ne 0) {
         Fail "main への merge で衝突しました。解消して git commit するか、git merge --abort で取り消してください。`n衝突したファイル:`n$(Get-Conflicts)"
     }

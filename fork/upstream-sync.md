@@ -25,6 +25,7 @@ git push origin main
 git push --force-with-lease origin feature/palm-rejection
 ```
 
+- 本家はリリースをタグ（`v0.3.7`、`beta-…`）で切り、`main` に入るのが遅れることがある。リリースを取り込むときは `-Ref <タグ>` を付ける。本家の `beta` タグは付け替えられるので、`git fetch upstream --tags` は失敗する（`--tags` なしで取る）。
 - 作業ブランチの rebase には強制 push が必要。必ず `--force` ではなく `--force-with-lease` を使う。作業ブランチは自分以外が使わない前提。
 - 同じ衝突を何度も解消しないよう、`git config rerere.enabled true` を設定しておく。
 - 本家へ PR を出すときは、fork 専用のコミットを外して本家の上に移す：`git rebase --onto upstream/main main feature/palm-rejection`（別名のブランチにコピーしてから行う）。
