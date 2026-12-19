@@ -421,7 +421,9 @@ struct DisplayView: View {
             .accessibilityIdentifier("display.disconnect")
         }
         .padding(6)
-        .frame(maxWidth: 620)
+        // Wide enough for the window list button beside a Japanese
+        // "Hide keyboard" without wrapping it.
+        .frame(maxWidth: 700)
         .background(glass(RoundedRectangle(cornerRadius: 26, style: .continuous)))
     }
 
@@ -432,7 +434,10 @@ struct DisplayView: View {
         if sizeClass == .compact {
             Label(title, systemImage: symbol).labelStyle(.iconOnly)
         } else {
+            // One line always: the spacer gives way before the title wraps.
             Label(title, systemImage: symbol)
+                .lineLimit(1)
+                .fixedSize()
         }
     }
 
