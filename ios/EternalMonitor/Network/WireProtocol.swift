@@ -339,6 +339,9 @@ struct HelloAck: Equatable {
     /// (`FingerRelayMachine`) and decides what they do. The top bit keeps
     /// clear of the bits upstream hands out from the bottom.
     static let hostCapFingers: UInt16 = 1 << 15
+    /// EternalMonitor4CSP fork: the PC acts on Apple Pencil double taps and
+    /// squeezes, input kind 8 (`PencilActionRelay`).
+    static let hostCapPencilActions: UInt16 = 1 << 14
     /// EternalMonitor4CSP fork: the PC reads a pen's barrel roll, input_ver 3.
     static let hostCapPenRoll: UInt16 = 1 << 13
     var status: HelloStatus

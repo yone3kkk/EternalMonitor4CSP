@@ -12,6 +12,7 @@ mod cursor_return;
 pub mod fingers;
 mod hid;
 mod measure;
+pub mod pencil_actions;
 pub use hid::hid_to_scancode;
 
 mod injector;
@@ -62,6 +63,9 @@ pub const KIND_HOVER: u8 = 6;
 /// EternalMonitor4CSP fork: a raw finger, for `HOSTCAP_FINGERS` (see
 /// [`fingers`]).
 pub const KIND_FINGER: u8 = 7;
+/// EternalMonitor4CSP fork: an Apple Pencil double tap or squeeze, for
+/// `HOSTCAP_PENCIL_ACTIONS` (see [`pencil_actions`]).
+pub const KIND_PENCIL_ACTION: u8 = 8;
 
 /// Phases (`InputEvent.phase`).
 pub const PHASE_BEGAN: u8 = 0;
@@ -326,6 +330,27 @@ enum TapFocus {
     Activate(isize),
     /// Nothing to aim at (the desktop, the taskbar): send nothing.
     Skip,
+}
+
+/// Brings the application window at `at` to the front for keys, as for a
+/// finger tap; `what` names the input in the log.
+#[cfg(windows)]
+fn focus_at(at: Option<(i32, i32)>, what: &str) -> bool {
+    let under = at.and_then(|(x, y)| windows_inject::app_window_at(x, y));
+    match tap_focus(under, windows_inject::foreground_app_window()) {
+        TapFocus::Send => true,
+        TapFocus::Skip => {
+            tracing::info!("{what}: no application window under it, no key sent");
+            false
+        }
+        TapFocus::Activate(window) => {
+            let activated = windows_inject::activate_app_window(window);
+            if !activated {
+                tracing::warn!("{what}: Windows kept another window in front, no key sent");
+            }
+            activated
+        }
+    }
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -690,6 +715,10 @@ pub struct InputRelay {
     /// The desktop pixel of the last finger, where a tap's keys aim.
     #[cfg_attr(not(windows), allow(dead_code))]
     last_finger_px: Option<(i32, i32)>,
+    /// Tool switch keys an Apple Pencil gesture holds.
+    pencil: pencil_actions::PencilMachine,
+    /// The Pencil settings `pencil` last saw.
+    pencil_settings: Option<pencil_actions::PencilSettings>,
     #[cfg(windows)]
     touch: windows_touch::TouchDevice,
     /// Off Windows: the touch frames that would have been injected.
@@ -884,19 +913,23 @@ impl InputRelay {
     }
 
     /// Whether the transport's refresh tick has pen work: a native device to
-    /// keep alive, or mouse fallback input Windows refused.
+    /// keep alive, or mouse fallback input Windows refused. Or a Pencil
+    /// tool key to let go once held long enough.
     pub fn pen_tick_needed(&self) -> bool {
+        let pencil = self.pencil.due().is_some();
         #[cfg(windows)]
         {
-            self.pen_device.available() || self.pen_device.mouse_waiting()
+            pencil || self.pen_device.available() || self.pen_device.mouse_waiting()
         }
         #[cfg(all(test, not(windows)))]
         {
-            native_pen::with(|device| device.available() || device.mouse_waiting()).unwrap_or(false)
+            pencil
+                || native_pen::with(|device| device.available() || device.mouse_waiting())
+                    .unwrap_or(false)
         }
         #[cfg(all(not(test), not(windows)))]
         {
-            false
+            pencil
         }
     }
 
@@ -911,10 +944,23 @@ impl InputRelay {
         #[cfg(all(not(test), not(windows)))]
         let pen = None;
         // Fingers' timed work (their turn, catching up, a refresh) rides
-        // on the same wake-up.
+        // on the same wake-up. A Pencil tool key's late release does not:
+        // a wake-up up to a second away would hold off the still pen's
+        // refresh ticks meanwhile, and the next tick is soon enough.
         match (pen, self.fingers.due()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
+        }
+    }
+
+    /// New Pencil settings from the settings page: a tool key they no longer
+    /// switch to goes up.
+    fn sync_pencil_settings(&mut self) {
+        let settings = pencil_actions::current();
+        if self.pencil_settings.as_ref() != Some(&settings) {
+            let outputs = self.pencil.settings_changed(&settings);
+            self.pencil_outputs(outputs);
+            self.pencil_settings = Some(settings);
         }
     }
 
@@ -976,23 +1022,92 @@ impl InputRelay {
     /// sure that is the window under the fingers.
     #[cfg(windows)]
     fn focus_for_tap(&self) -> bool {
-        let under = self
-            .last_finger_px
-            .and_then(|(x, y)| windows_inject::app_window_at(x, y));
-        match tap_focus(under, windows_inject::foreground_app_window()) {
-            TapFocus::Send => true,
-            TapFocus::Skip => {
-                tracing::info!("Finger tap: no application window under the fingers, no key sent");
-                false
-            }
-            TapFocus::Activate(window) => {
-                let activated = windows_inject::activate_app_window(window);
-                if !activated {
-                    tracing::warn!("Finger tap: Windows kept another window in front, no key sent");
+        focus_at(self.last_finger_px, "Finger tap")
+    }
+
+    /// Injects what the Pencil machine asks for. The caller has brought the
+    /// window to the front for any press.
+    fn pencil_outputs(&mut self, outputs: Vec<pencil_actions::PencilOutput>) {
+        use pencil_actions::PencilOutput;
+        if outputs.is_empty() {
+            return;
+        }
+        let down = |key: pencil_actions::Key| Injection::KeyDown {
+            scan: key.scan,
+            extended: key.extended,
+        };
+        let up = |key: pencil_actions::Key| Injection::KeyUp {
+            scan: key.scan,
+            extended: key.extended,
+        };
+        let mut injections = Vec::new();
+        for output in outputs {
+            match output {
+                PencilOutput::Release(key) => injections.push(up(key)),
+                PencilOutput::Hold(key) => injections.push(down(key)),
+                PencilOutput::Press(key) => {
+                    // Scan codes of Ctrl, Shift and Alt.
+                    let modifiers: Vec<_> = [(key.ctrl, 0x1D), (key.shift, 0x2A), (key.alt, 0x38)]
+                        .into_iter()
+                        .filter(|(on, _)| *on)
+                        .map(|(_, scan)| pencil_actions::Key {
+                            scan,
+                            extended: false,
+                            ..key
+                        })
+                        .collect();
+                    injections.extend(modifiers.iter().map(|&m| down(m)));
+                    injections.push(down(key));
+                    injections.push(up(key));
+                    injections.extend(modifiers.iter().rev().map(|&m| up(m)));
                 }
-                activated
             }
         }
+        self.held.record(&injections);
+        self.inject(&injections);
+    }
+
+    /// An Apple Pencil double tap or squeeze (input kind 8).
+    fn relay_pencil_action(&mut self, event: &InputEvent, output: CaptureGeometry) {
+        use eternal_wire::v2::control::{PENCIL_ACTION_DOUBLE_TAP, PENCIL_ACTION_SQUEEZE};
+        let gesture = match event.keycode {
+            PENCIL_ACTION_DOUBLE_TAP => pencil_actions::Gesture::DoubleTap,
+            PENCIL_ACTION_SQUEEZE => pencil_actions::Gesture::Squeeze,
+            _ => return,
+        };
+        let at = (event.buttons & 1 != 0)
+            .then(|| norm_to_output_pixel(event.x_norm, event.y_norm, output))
+            .or_else(|| self.held.pen.map(|pen| (pen.x, pen.y)));
+        self.sync_pencil_settings();
+        let settings = pencil_actions::current();
+        let action = settings.action(gesture);
+        tracing::info!(?gesture, ?action, "Pencil gesture");
+        // Keys go to the window under the pencil, brought to the front as
+        // for a finger tap. With no position known (the pencil away from
+        // the screen, iPadOS before 17.5), to the window already in front.
+        // Decided before the machine moves: a press not sent must not count
+        // as held.
+        #[cfg(windows)]
+        if self.pencil.presses(gesture, &settings)
+            && at.is_some()
+            && !focus_at(at, "Pencil gesture")
+        {
+            return;
+        }
+        // CSP opens the popup at the cursor. A hovering pen has put it
+        // there already; otherwise it goes where the pencil was.
+        if action == pencil_actions::PencilAction::QuickAccess && self.held.pen.is_none() {
+            if let Some((x, y)) = at {
+                let (ax, ay) = desktop_pixel_to_abs(x, y, current_virtual_screen(output));
+                let moved = [Injection::MoveAbs { x: ax, y: ay }];
+                self.held.record(&moved);
+                self.inject(&moved);
+            }
+        }
+        let outputs = self
+            .pencil
+            .gesture(gesture, &settings, std::time::Instant::now());
+        self.pencil_outputs(outputs);
     }
 
     /// Off Windows: the touch frames injected so far, for tests.
@@ -1031,6 +1146,8 @@ impl InputRelay {
         let cancelled = self.fingers.cancel_all(now);
         self.finger_outputs(cancelled);
         self.fingers = fingers::FingerMachine::new(self.fingers.settings());
+        // `held` lets go of a tool switch key with every other key.
+        self.pencil.forget();
         let releases = self.held.release();
         // The pen device ends only the pointer Windows holds, natively or on
         // the mouse fallback, and drops samples Windows never received,
@@ -1100,6 +1217,9 @@ impl InputRelay {
         self.sync_finger_settings(now);
         let outputs = self.fingers.tick(now);
         self.finger_outputs(outputs);
+        self.sync_pencil_settings();
+        let outputs = self.pencil.tick(now);
+        self.pencil_outputs(outputs);
         #[cfg(windows)]
         self.pen_device
             .flush(output.or(self.output), std::time::Instant::now());
@@ -1186,6 +1306,13 @@ impl InputRelay {
         }
         let deduper = &mut self.session.as_mut().expect("just ensured").1;
         if !deduper.accept(event) {
+            return;
+        }
+        if event.kind == KIND_PENCIL_ACTION {
+            // A gesture that came late is not acted on: it would surprise.
+            if !late && event.input_ver == 1 && event.phase == PHASE_BEGAN {
+                self.relay_pencil_action(event, output);
+            }
             return;
         }
         if event.kind == KIND_PENCIL {

@@ -337,8 +337,11 @@ impl ConfigSource for SharedConfigSource<'_> {
             }
             | usb
             // Fork: fingers become Windows touch (`input::fingers`).
+            // Fork: Pencil double taps and squeezes become keys
+            // (`input::pencil_actions`).
             | if cfg!(windows) {
                 eternal_wire::v2::control::HOSTCAP_FINGERS
+                    | eternal_wire::v2::control::HOSTCAP_PENCIL_ACTIONS
             } else {
                 0
             }

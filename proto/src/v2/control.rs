@@ -95,11 +95,21 @@ pub const HOSTCAP_KEYFRAME_PER_LOSS: u16 = 1 << 8;
 /// of a point; `scroll_dx` that radius' tolerance in tenths of a point;
 /// phases are began, moved, ended and cancelled.
 pub const HOSTCAP_FINGERS: u16 = 1 << 15;
+/// EternalMonitor4CSP fork: the host acts on Apple Pencil double taps and
+/// squeezes, sent as input kind 8 with the 30-byte input_ver 1 layout:
+/// `keycode` is [`PENCIL_ACTION_DOUBLE_TAP`] or [`PENCIL_ACTION_SQUEEZE`],
+/// `x_norm`/`y_norm` where the pencil is (hovering or last seen) when
+/// `buttons` bit 0 is set, phase always began. The host decides what each
+/// one does. iPads send none to a host without the bit.
+pub const HOSTCAP_PENCIL_ACTIONS: u16 = 1 << 14;
 /// EternalMonitor4CSP fork: the host takes input_ver 3 pencil samples,
 /// input_ver 2 plus [`InputEvent::roll_deg_x10`] (Apple Pencil Pro barrel
 /// roll), and injects the roll as the pen's rotation. An older host drops
 /// input_ver 3 events whole, so iPads send it only to a host with the bit.
 pub const HOSTCAP_PEN_ROLL: u16 = 1 << 13;
+/// [`HOSTCAP_PENCIL_ACTIONS`] action codes, carried in `keycode`.
+pub const PENCIL_ACTION_DOUBLE_TAP: u16 = 1;
+pub const PENCIL_ACTION_SQUEEZE: u16 = 2;
 /// The smallest media datagram an iPad may ask for: the IPv4 minimum
 /// reassembly size, also the smallest packet size the PC's own setting takes.
 pub const MIN_MEDIA_DGRAM: u16 = 576;

@@ -10,6 +10,7 @@ use super::theme::*;
 use super::widgets::{self, GAP};
 use super::AnalyzerApp;
 use crate::input::fingers::{self, FingerMode, FingerSettings, TapAction};
+use crate::input::pencil_actions::{self, Key, PencilAction, PencilSettings};
 
 impl AnalyzerApp {
     pub(super) fn fingers_section(&mut self, ui: &mut Ui) {
@@ -140,7 +141,125 @@ impl AnalyzerApp {
             // Sliders change every frame while dragged: saved once they rest.
             self.settings_dirty_at = Some(Instant::now());
         }
+        self.pencil_section(ui);
     }
+
+    fn pencil_section(&mut self, ui: &mut Ui) {
+        let before = pencil_actions::current();
+        let mut s = before.clone();
+        widgets::section_label(ui, "Apple Pencil（EternalMonitor4CSP）");
+        widgets::list_card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            action_row(
+                ui,
+                "ダブルタップ",
+                "Apple Pencil Pro / 第2世代をダブルタップしたとき。ツールの切り替え（消しゴム・スポイト・手のひら）は、次に同じ操作をするまでキーを押したままにし、離すと元のツールに戻る。",
+                "double_tap",
+                &mut s.double_tap,
+                &mut s.double_tap_key,
+            );
+            widgets::divider(ui);
+            action_row(
+                ui,
+                "スクイーズ",
+                "Apple Pencil Pro を握ったとき（握り終わりで1回）。",
+                "squeeze",
+                &mut s.squeeze,
+                &mut s.squeeze_key,
+            );
+            widgets::divider(ui);
+            key_row(
+                ui,
+                "クイックアクセスのキー",
+                "「クイックアクセス」で押すキー。クリスタの［ファイル］→［ショートカットキー設定］→ 設定領域「ポップアップパレット」→「クイックアクセス」に同じキーを割り当てておく。",
+                "quick_access_key",
+                &mut s.quick_access_key,
+            );
+            widgets::divider(ui);
+            widgets::setting_row(
+                ui,
+                "初期値に戻す",
+                "この節の設定をすべて初期値に戻す。",
+                120.0,
+                |ui| {
+                    if ui.button("初期値に戻す").clicked() {
+                        s = PencilSettings::default();
+                    }
+                },
+            );
+        });
+        ui.add_space(GAP - 6.0);
+        if s != before {
+            pencil_actions::set_current(s);
+            self.settings_dirty_at = Some(Instant::now());
+        }
+    }
+}
+
+const PENCIL_ACTIONS: &[(PencilAction, &str)] = &[
+    (PencilAction::Eraser, "消しゴムとの切り替え（E）"),
+    (PencilAction::Eyedropper, "スポイトとの切り替え（I）"),
+    (PencilAction::Hand, "手のひらとの切り替え（Space）"),
+    (PencilAction::Undo, "取り消し（Ctrl+Z）"),
+    (PencilAction::Redo, "やり直し（Ctrl+Y）"),
+    (PencilAction::Deselect, "選択範囲の解除（Ctrl+D）"),
+    (PencilAction::QuickAccess, "クイックアクセス"),
+    (PencilAction::HidePalettes, "パレットを隠す（Tab）"),
+    (PencilAction::Key, "任意のキー"),
+    (PencilAction::None, "なし"),
+];
+
+fn action_row(
+    ui: &mut Ui,
+    title: &str,
+    description: &str,
+    id: &str,
+    value: &mut PencilAction,
+    key: &mut String,
+) {
+    let label = |action: PencilAction| {
+        PENCIL_ACTIONS
+            .iter()
+            .find(|(a, _)| *a == action)
+            .map_or("", |(_, label)| label)
+    };
+    widgets::setting_row(ui, title, description, 300.0, |ui| {
+        ui.vertical(|ui| {
+            let combo = widgets::combo(ui.id().with(id), label(*value), 260.0).show_ui(ui, |ui| {
+                ui.set_min_width(260.0);
+                for &(action, text) in PENCIL_ACTIONS {
+                    ui.selectable_value(value, action, text);
+                }
+            });
+            widgets::name_combo(ui, &combo.response, label(*value));
+            if *value == PencilAction::Key {
+                key_field(ui, id, key);
+            }
+        });
+    });
+}
+
+fn key_row(ui: &mut Ui, title: &str, description: &str, id: &str, key: &mut String) {
+    widgets::setting_row(ui, title, description, 300.0, |ui| key_field(ui, id, key));
+}
+
+/// A key combination as text, e.g. Ctrl+Shift+Q, flagged when it doesn't read.
+fn key_field(ui: &mut Ui, id: &str, key: &mut String) {
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(key)
+                .id_salt(id)
+                .hint_text("Ctrl+Shift+Q")
+                .desired_width(160.0),
+        );
+        if Key::parse(key).is_none() {
+            ui.label(
+                egui::RichText::new("読めないキー（例：Ctrl+Shift+Q、F5、Alt+1）")
+                    .size(12.0)
+                    .color(WARNING),
+            );
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]

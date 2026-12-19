@@ -237,6 +237,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .store(persisted.stream_audio, std::sync::atomic::Ordering::SeqCst);
     *shared.vdd_orientation.lock() = persisted.vdd_orientation;
     eternal_host::input::fingers::set_current(persisted.fingers);
+    eternal_host::input::pencil_actions::set_current(persisted.pencil.clone());
 
     if persisted.listen_on != eternal_host::network::ListenOn::All {
         info!(
