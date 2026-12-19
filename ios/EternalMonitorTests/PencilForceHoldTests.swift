@@ -42,6 +42,18 @@ final class PencilForceHoldTests: XCTestCase {
         XCTAssertEqual(hold.update(index: 1, pressure: 5, nowUs: 60_000), [])
     }
 
+    func testAMidStrokeSampleWhoseForceNeverComesTakesTheLastSentPressure() {
+        var hold = PencilForceHold()
+        XCTAssertEqual(hold.push([sample(0, pressure: 0.3, timeUs: 1)], pending: nil, nowUs: 0).count, 1)
+        XCTAssertEqual(hold.push([sample(1, pressure: 0.067, timeUs: 2)], pending: 2, nowUs: 1_000), [])
+        let out = hold.release(nowUs: 1_000 + PencilForceHold.limitUs)
+        XCTAssertEqual(out.map(\.pressureX1000), [300])
+        // A new stroke starts afresh: its first sample keeps the estimate.
+        _ = hold.push([sample(2, pressure: 0, timeUs: 3)], pending: nil, nowUs: 60_000)
+        _ = hold.push([sample(0, pressure: 0.067, timeUs: 4)], pending: 4, nowUs: 70_000)
+        XCTAssertEqual(hold.release(nowUs: 70_000 + PencilForceHold.limitUs).map(\.pressureX1000), [67])
+    }
+
     func testTheEndAndHoverWaitBehindHeldSamples() {
         var hold = PencilForceHold()
         _ = hold.push([sample(0, pressure: 0.067, timeUs: 1)], pending: 1, nowUs: 0)
