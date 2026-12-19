@@ -160,7 +160,9 @@ struct InputEventSequencer {
             next &+= 1
             var event = source
             event.eventId = next
-            if event.kind != 1 || event.inputVer != 2 || event.clientTimeUs == 0 { event.clientTimeUs = timeUs }
+            // Native pen samples (input_ver 2, and 3 with the fork's roll)
+            // keep their touch time.
+            if event.kind != 1 || event.inputVer < 2 || event.clientTimeUs == 0 { event.clientTimeUs = timeUs }
             return reliable || event.phase == 1 ? [event] : [event, event]
         }
     }
