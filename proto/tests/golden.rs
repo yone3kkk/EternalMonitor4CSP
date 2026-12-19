@@ -439,6 +439,54 @@ fn canonical_vectors() -> Vec<(&'static str, Vec<u8>)> {
                 tilt_y: 0,
             }),
         ),
+        (
+            // Fork: move entry 2 of the iPad's list 7 (HOSTCAP_WINDOWS).
+            "input_window_move",
+            0x1234_5678,
+            52,
+            ControlMessage::InputEvent(InputEvent {
+                input_ver: 1,
+                kind: 9,
+                phase: 0,
+                buttons: 0,
+                event_id: 80,
+                x_norm: 7,
+                y_norm: 2,
+                pressure_x1000: 0,
+                scroll_dx: 0,
+                scroll_dy: 0,
+                keycode: WINDOW_ACTION_MOVE,
+                modifiers: 0,
+                client_time_us: 1_000_004,
+                tilt_x: 0,
+                tilt_y: 0,
+            }),
+        ),
+        (
+            // Fork: the second of three windows, minimized, with a title
+            // that is not ASCII.
+            "window_entry",
+            0x1234_5678,
+            53,
+            ControlMessage::WindowList(WindowListMessage::Entry(WindowEntry {
+                list_id: 7,
+                count: 3,
+                index: 1,
+                flags: WINDOW_MINIMIZED,
+                app: "CLIPStudioPaint".into(),
+                title: "線画.clip".into(),
+            })),
+        ),
+        (
+            "window_moved_denied",
+            0x1234_5678,
+            54,
+            ControlMessage::WindowList(WindowListMessage::Moved {
+                list_id: 7,
+                index: 2,
+                status: WindowMoveStatus::Denied,
+            }),
+        ),
     ];
 
     for (name, session_id, msg_seq, message) in control {
@@ -860,6 +908,7 @@ fn packet_type_registry_is_stable() {
     assert_eq!(PacketType::InputEvent as u8, 0x20);
     assert_eq!(PacketType::Identify as u8, 0x1A);
     assert_eq!(PacketType::Identity as u8, 0x1B);
+    assert_eq!(PacketType::WindowList as u8, 0x60);
 }
 
 /// The request is as long as the answer, so answering never sends more

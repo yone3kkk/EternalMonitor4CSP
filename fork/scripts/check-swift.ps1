@@ -20,6 +20,7 @@
 Start-Log 'check-swift'
 
 $Sources = @(
+    'Core/WindowPicker.swift'
     'Input/FingerRelay.swift'
     'Input/KeyboardRelay.swift'
     'Input/PencilActionRelay.swift'
@@ -35,6 +36,7 @@ $Tests = @(
     'PencilActionRelayTests.swift'
     'PencilForceHoldTests.swift'
     'TouchRelayTests.swift'
+    'WindowPickerTests.swift'
 )
 
 function Enter-SwiftBuildEnv {

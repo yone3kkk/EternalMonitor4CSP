@@ -34,6 +34,9 @@ enum Wire {
         case inputEvent = 0x20
         case identify = 0x1A
         case identity = 0x1B
+        /// EternalMonitor4CSP fork: the PC's open windows and the outcome of
+        /// moving one (`HelloAck.hostCapWindows`).
+        case windowList = 0x60
         case error = 0x7F
     }
 
@@ -342,6 +345,9 @@ struct HelloAck: Equatable {
     /// EternalMonitor4CSP fork: the PC acts on Apple Pencil double taps and
     /// squeezes, input kind 8 (`PencilActionRelay`).
     static let hostCapPencilActions: UInt16 = 1 << 14
+    /// EternalMonitor4CSP fork: the PC lists its open windows and moves the
+    /// one picked onto this screen (`WindowPicker`).
+    static let hostCapWindows: UInt16 = 1 << 13
     var status: HelloStatus
     var acceptedVersion: UInt8
     var clientNonce: UInt32
@@ -453,6 +459,43 @@ struct ReceiverReport: Equatable {
     var audioBufferMs: UInt16 = 0
     /// The last pointer image held complete, 0 for none.
     var pointerShapeId: UInt32 = 0
+}
+
+/// EternalMonitor4CSP fork: one open window of the PC, one datagram of a
+/// list (see the Rust `WindowEntry`). `count` 0 with empty names is an
+/// empty list.
+struct WindowEntry: Equatable {
+    static let version: UInt8 = 1
+    static let maxCount: UInt8 = 64
+    static let maxTitleLength = 160
+    static let onScreenFlag: UInt8 = 1 << 0
+    static let minimizedFlag: UInt8 = 1 << 1
+    /// A dialog or palette of another window in the list.
+    static let dialogFlag: UInt8 = 1 << 2
+
+    var listId: UInt16
+    var count: UInt8
+    var index: UInt8
+    var flags: UInt8
+    var app: String
+    var title: String
+}
+
+/// What became of moving a window (the Rust `WindowMoveStatus`).
+enum WindowMoveStatus: UInt8, Equatable {
+    case moved = 0
+    /// Closed since the list was made, or the list is not the latest.
+    case gone = 1
+    /// The program runs as administrator; the PC's app may not move it.
+    case denied = 2
+    case failed = 3
+    /// The PC shows nothing on this screen right now.
+    case noScreen = 4
+}
+
+enum WindowListMessage: Equatable {
+    case entry(WindowEntry)
+    case moved(listId: UInt16, index: UInt8, status: WindowMoveStatus)
 }
 
 /// One chunk of a pointer image (see the Rust `PointerShapeChunk`). The
@@ -574,6 +617,7 @@ enum ControlMessage: Equatable {
     case pointerState(PointerState)
     case identify(WireIdentify)
     case identity(WireIdentity)
+    case windowList(WindowListMessage)
 
     var packetType: Wire.PacketType {
         switch self {
@@ -592,6 +636,7 @@ enum ControlMessage: Equatable {
         case .pointerState: return .pointerState
         case .identify: return .identify
         case .identity: return .identity
+        case .windowList: return .windowList
         }
     }
 }
@@ -756,6 +801,22 @@ extension Wire {
             body.appendLE(UInt32(bitPattern: p.x))
             body.appendLE(UInt32(bitPattern: p.y))
             body.appendLE(p.hostTimeUs)
+        case .windowList(.entry(let e)):
+            let app = Data(e.app.utf8).prefixOnCharBoundary(e.app, max: Hello2.maxNameLength)
+            let title = Data(e.title.utf8).prefixOnCharBoundary(e.title, max: WindowEntry.maxTitleLength)
+            body.append(WindowEntry.version)
+            body.append(0)  // entry
+            body.appendLE(e.listId)
+            body.append(contentsOf: [e.count, e.index, e.flags, 0])
+            body.append(UInt8(app.count))
+            body.append(app)
+            body.append(UInt8(title.count))
+            body.append(title)
+        case .windowList(.moved(let listId, let index, let status)):
+            body.append(WindowEntry.version)
+            body.append(1)  // moved
+            body.appendLE(listId)
+            body.append(contentsOf: [index, status.rawValue])
         }
 
         var out = Data(capacity: ControlHeader.size + body.count)
@@ -858,6 +919,8 @@ extension Wire {
             let addresses = (0..<Int(count)).map { Data(slots.dropFirst($0 * 4).prefix(4)) }
             message = .identity(WireIdentity(version: version, nonce: Data(nonce), port: port, addresses: addresses,
                                              proof: Data(proof)))
+        case .windowList:
+            message = parseWindowList(&r)
         case .media, .mediaFec, .audio, .error:
             return nil
         }
@@ -959,6 +1022,29 @@ extension Wire {
         return .receiverReport(report)
     }
 
+    /// Enforces what the Rust parser does: its version, a nonzero list id,
+    /// an index inside the count, names within their caps, a known status.
+    private static func parseWindowList(_ r: inout WireReader) -> ControlMessage? {
+        guard r.readU8() == WindowEntry.version, let kind = r.readU8(),
+              let listId = r.readU16(), listId != 0 else { return nil }
+        switch kind {
+        case 0:
+            guard let count = r.readU8(), let index = r.readU8(), let flags = r.readU8(), let _ = r.readU8(),
+                  let app = r.readName(), let title = r.readText(max: WindowEntry.maxTitleLength),
+                  count <= WindowEntry.maxCount,
+                  count == 0 ? index == 0 : index < count
+            else { return nil }
+            return .windowList(.entry(WindowEntry(
+                listId: listId, count: count, index: index, flags: flags, app: app, title: title)))
+        case 1:
+            guard let index = r.readU8(), let raw = r.readU8(),
+                  let status = WindowMoveStatus(rawValue: raw) else { return nil }
+            return .windowList(.moved(listId: listId, index: index, status: status))
+        default:
+            return nil
+        }
+    }
+
     /// Enforces what the Rust parser does: a nonzero id, a size within the
     /// cap, the length that size implies, and a chunk inside it.
     private static func parsePointerShape(_ r: inout WireReader) -> ControlMessage? {
@@ -1050,7 +1136,12 @@ private struct WireReader {
 
     /// Length-prefixed UTF-8 string, max 64 bytes.
     mutating func readName() -> String? {
-        guard let len = readU8(), Int(len) <= Hello2.maxNameLength,
+        readText(max: Hello2.maxNameLength)
+    }
+
+    /// Length-prefixed UTF-8 string of at most `max` bytes.
+    mutating func readText(max: Int) -> String? {
+        guard let len = readU8(), Int(len) <= max,
               let slice = take(Int(len))
         else { return nil }
         return String(bytes: slice, encoding: .utf8)

@@ -42,6 +42,8 @@ pub mod vdd_device;
 pub mod vdd_driver_log;
 pub mod vdd_settings;
 pub mod vdd_snapshot;
+/// EternalMonitor4CSP fork: moves windows onto the iPad's screen.
+pub mod window_move;
 
 #[cfg(windows)]
 pub mod gpu;

@@ -491,6 +491,55 @@ final class ConnectionManager: ObservableObject {
     var sessionHasPencilActions: Bool {
         sessionWantsInput && (hostInfo?.hostCaps ?? 0) & HelloAck.hostCapPencilActions != 0
     }
+    /// EternalMonitor4CSP fork: the PC moves its windows onto this screen.
+    var sessionHasWindows: Bool {
+        sessionWantsInput && (hostInfo?.hostCaps ?? 0) & HelloAck.hostCapWindows != 0
+    }
+
+    // MARK: - Fork: moving the PC's windows here
+
+    /// The PC's windows while their list is shown (`WindowPicker`).
+    @Published private(set) var windowPicker = WindowPicker()
+    private var windowPickerTask: Task<Void, Never>?
+
+    func openWindowList() {
+        sendInputs(windowPicker.open(nowUs: ControlChannel.clientNowUs()))
+        retryWindowPicker()
+    }
+
+    func closeWindowList() {
+        windowPicker.close()
+        windowPickerTask?.cancel()
+        windowPickerTask = nil
+    }
+
+    func moveWindow(_ index: UInt8) {
+        sendInputs(windowPicker.choose(index, nowUs: ControlChannel.clientNowUs()))
+        retryWindowPicker()
+    }
+
+    fileprivate func receiveWindowList(_ message: WindowListMessage) {
+        // Kept even when nothing shown changed: the picker gathers a list
+        // one entry at a time.
+        windowPicker.receive(message)
+    }
+
+    /// Asks again for what the PC's answer lost, until it all came or the
+    /// picker gives up. Only a change is published, so the list does not
+    /// redraw ten times a second.
+    private func retryWindowPicker() {
+        windowPickerTask?.cancel()
+        windowPickerTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                guard let self, !Task.isCancelled, self.windowPicker.waiting else { return }
+                var picker = self.windowPicker
+                let (changed, events) = picker.tick(nowUs: ControlChannel.clientNowUs())
+                if changed || !events.isEmpty { self.windowPicker = picker }
+                self.sendInputs(events)
+            }
+        }
+    }
 
     func sendInputs(_ events: [WireInputEvent]) {
         guard sessionWantsInput else { return }
@@ -1165,6 +1214,12 @@ final class ConnectionManager: ObservableObject {
                     self.record(.info, "ctrl", card.map { "PC can't capture from its graphics card screen=\($0)" }
                         ?? "PC captures from its graphics card again")
                 }
+            }
+        }
+        channel.onWindowList = { [weak self] message in
+            Task { @MainActor in
+                guard let self, self.currentAttempt.withLock({ $0 == connectionID }) else { return }
+                self.receiveWindowList(message)
             }
         }
         channel.onStreamConfig = { [weak self, weak assembler] config in
@@ -2193,6 +2248,7 @@ final class ConnectionManager: ObservableObject {
         prevCounters = FrameAssembler.Counters()
         hostInfo = nil
         hostStreamConfig = nil
+        closeWindowList()
         UIApplication.shared.isIdleTimerDisabled = false
     }
 

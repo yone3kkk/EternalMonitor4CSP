@@ -337,10 +337,12 @@ impl ConfigSource for SharedConfigSource<'_> {
             | usb
             // Fork: fingers become Windows touch (`input::fingers`).
             // Fork: Pencil double taps and squeezes become keys
-            // (`input::pencil_actions`).
+            // (`input::pencil_actions`). Fork: windows move to the iPad
+            // (`window_move`).
             | if cfg!(windows) {
                 eternal_wire::v2::control::HOSTCAP_FINGERS
                     | eternal_wire::v2::control::HOSTCAP_PENCIL_ACTIONS
+                    | eternal_wire::v2::control::HOSTCAP_WINDOWS
             } else {
                 0
             }
@@ -510,12 +512,18 @@ pub async fn start_sender(
     // out.
     let mut video_open = true;
 
+    let (window_answers, mut window_rx) = mpsc::unbounded_channel();
     let mut state = LoopState {
         retransmit_ring: RetransmitRing::default(),
         fault,
         input,
         abr,
         pointer: Default::default(),
+        windows: crate::window_move::Worker::spawn(
+            crate::window_move::SystemDesktop,
+            window_answers,
+            std::sync::Arc::clone(&shared.capture_geometry),
+        ),
     };
     let mut audio_sender = audio::AudioSender::default();
     let pacing_clock = PacingClock::new()?;
@@ -655,6 +663,11 @@ pub async fn start_sender(
             _ = tokio::time::sleep_until(pointer_repeat.unwrap_or_else(Instant::now).into()), if pointer_repeat.is_some() => {
                 beat.mark(Phase::Pointer);
                 send_pointer(&mut state.pointer, &links, &shared).await;
+            }
+            // Fork: the answer to the iPad's window list or pick.
+            Some((session_id, messages)) = window_rx.recv() => {
+                beat.mark(Phase::Control);
+                send_window_answer(&links, &shared, session_id, messages).await;
             }
             Some(packet) = audio_rx.recv() => {
                 beat.mark(Phase::Audio);
@@ -1112,6 +1125,9 @@ struct LoopState {
     input: crate::input::Injector,
     abr: AbrController,
     pointer: pointer::PointerSender,
+    /// Fork: lists and moves windows for the iPad on its own thread
+    /// (`crate::window_move`).
+    windows: crate::window_move::Worker,
 }
 
 /// A new pipeline generation is listening
@@ -1174,7 +1190,21 @@ async fn act(
     }
     if let Some((session_id, event)) = actions.input.take() {
         shared.transport_beat.mark(Phase::Input);
-        if let Some(geometry) = *shared.capture_geometry.lock() {
+        if event.kind == crate::input::KIND_WINDOW {
+            // Fork: not input for Windows; a late one is still wanted.
+            if event.input_ver == 1 && event.phase == crate::input::PHASE_BEGAN {
+                state.windows.request(
+                    crate::window_move::Request {
+                        session_id,
+                        event_id: event.event_id,
+                        action: event.keycode,
+                        list_id: event.x_norm,
+                        index: event.y_norm,
+                    },
+                    *shared.capture_geometry.lock(),
+                );
+            }
+        } else if let Some(geometry) = *shared.capture_geometry.lock() {
             state
                 .input
                 .relay(session_id, event, geometry, actions.input_late);
@@ -1315,6 +1345,29 @@ async fn send_pointer(
                 let _ = links.send_to(&datagram, peer).await;
             }
         }
+    }
+}
+
+/// Fork: sends the window list or a pick's outcome, unless the session that
+/// asked has ended. A lost datagram is asked for again by the iPad.
+async fn send_window_answer(
+    links: &TransportLinks,
+    shared: &SharedControl,
+    session_id: u32,
+    messages: Vec<eternal_wire::v2::control::WindowListMessage>,
+) {
+    for message in messages {
+        let encoded = {
+            let mut session = shared.session.lock();
+            if session.session_id() != Some(session_id) {
+                return;
+            }
+            session.encode_for_client(&ControlMessage::WindowList(message))
+        };
+        let Some((peer, datagram)) = encoded else {
+            return;
+        };
+        let _ = links.send_to(&datagram, peer).await;
     }
 }
 
@@ -1827,6 +1880,11 @@ mod tests {
             input: crate::input::InputThread::default().begin(Default::default()),
             abr: AbrController::new(15_000_000, true),
             pointer: Default::default(),
+            windows: crate::window_move::Worker::spawn(
+                crate::window_move::SystemDesktop,
+                tokio::sync::mpsc::unbounded_channel().0,
+                Default::default(),
+            ),
         }
     }
 

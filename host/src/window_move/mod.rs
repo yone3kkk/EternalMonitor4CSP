@@ -1,0 +1,652 @@
+//! EternalMonitor4CSP fork: lists the PC's open windows for the iPad and
+//! moves the one picked onto the iPad's screen (`HOSTCAP_WINDOWS`). Someone
+//! away from the PC's own monitors has no other way to bring a window that
+//! opened there onto the iPad.
+//!
+//! Window titles carry document names, so nothing here logs them.
+//!
+//! [`Broker`] is the portable part: it keeps the list it last sent, so a
+//! retry of the same list id resends the same windows in the same order and
+//! a pick names the window the iPad showed. [`Worker`] runs it on its own
+//! thread, because Windows' window calls wait on the window's own thread,
+//! which may be busy or hung.
+//!
+//! Dialogs follow too. CLIP STUDIO PAINT opens its own dialogs (New,
+//! Preferences) on the PC's monitor even with its main window on the iPad,
+//! some where they last were and some not (measured 2026-12-20). So once
+//! the iPad has moved an app's window, a dialog that app opens off the
+//! iPad's screen while its owner is on it is moved there as it appears
+//! ([`follows`]). Apps the iPad never moved are left alone, so someone at
+//! the PC keeps their dialogs where they put them.
+
+use eternal_wire::v2::control::{
+    window_list_messages, WindowListMessage, WindowMoveStatus, WINDOW_ACTION_LIST,
+    WINDOW_ACTION_MOVE,
+};
+
+use crate::input::CaptureGeometry;
+
+/// One window as the desktop sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowInfo {
+    /// The window's handle.
+    pub handle: isize,
+    /// Its process, so a handle Windows reused for another window since the
+    /// list was made is not moved.
+    pub pid: u32,
+    /// `WINDOW_ON_SCREEN` and `WINDOW_MINIMIZED` bits.
+    pub flags: u8,
+    pub app: String,
+    pub title: String,
+}
+
+/// What the list and the follower go by, read from one window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Shape {
+    pub visible: bool,
+    /// On another virtual desktop, or a suspended app's.
+    pub cloaked: bool,
+    pub tool: bool,
+    /// It has an owner: a dialog or palette of that window.
+    pub owned: bool,
+    /// It asks to be on the taskbar although owned.
+    pub app_window: bool,
+    pub titled: bool,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// Smaller windows are an app's helpers (CLIP STUDIO PAINT keeps 1×1 owned
+/// windows), not something to pick.
+pub const MIN_SIDE: i32 = 40;
+
+impl Shape {
+    fn substantial(&self) -> bool {
+        self.visible
+            && !self.cloaked
+            && !self.tool
+            && self.titled
+            && self.width >= MIN_SIDE
+            && self.height >= MIN_SIDE
+    }
+
+    /// Whether the list shows it, and if so whether as a dialog: the
+    /// windows Alt+Tab offers, then dialogs, which may open where the iPad
+    /// cannot see them.
+    pub fn listed(&self) -> Option<bool> {
+        self.substantial().then_some(self.owned && !self.app_window)
+    }
+}
+
+/// A dialog already on the iPad's screen needs no moving, and the iPad
+/// lists the others apart, as the ones keeping their app from going on.
+pub fn worth_listing(flags: u8) -> bool {
+    use eternal_wire::v2::control::{WINDOW_DIALOG, WINDOW_ON_SCREEN};
+    flags & (WINDOW_DIALOG | WINDOW_ON_SCREEN) != WINDOW_DIALOG | WINDOW_ON_SCREEN
+}
+
+/// Whether a window that just appeared should move onto the iPad's screen:
+/// a dialog of an app the iPad moved, opened off that screen while its
+/// owner is on it.
+pub fn follows(shape: &Shape, followed: bool, on_screen: bool, owner_on_screen: bool) -> bool {
+    followed && shape.owned && shape.substantial() && !on_screen && owner_on_screen
+}
+
+static FOLLOWED: std::sync::Mutex<std::collections::BTreeSet<u32>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// The process' dialogs follow it onto the iPad's screen from now on. Kept
+/// for the host's life, through reconnects and restarts: [`follows`] still
+/// asks that the owner be on the iPad's screen.
+pub fn follow(pid: u32) {
+    FOLLOWED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(pid);
+}
+
+pub fn is_followed(pid: u32) -> bool {
+    FOLLOWED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&pid)
+}
+
+/// What the broker needs from the desktop.
+pub trait Desktop {
+    /// The windows a person would pick from, front-most first. `screen` is
+    /// the iPad's screen, to mark the windows already on it.
+    fn windows(&mut self, screen: Option<CaptureGeometry>) -> Vec<WindowInfo>;
+    /// Moves `window` onto `screen` and brings it to the front.
+    fn move_to(&mut self, window: &WindowInfo, screen: CaptureGeometry) -> WindowMoveStatus;
+}
+
+/// A request from the iPad (input kind 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Request {
+    pub session_id: u32,
+    /// The iPad sends each request twice over Wi-Fi with the same id.
+    pub event_id: u32,
+    pub action: u16,
+    pub list_id: u16,
+    pub index: u16,
+}
+
+pub struct Broker<D> {
+    desktop: D,
+    session_id: Option<u32>,
+    last_event: Option<u32>,
+    list: Option<(u16, Vec<WindowInfo>)>,
+}
+
+impl<D: Desktop> Broker<D> {
+    pub fn new(desktop: D) -> Self {
+        Self {
+            desktop,
+            session_id: None,
+            last_event: None,
+            list: None,
+        }
+    }
+
+    /// The messages that answer `request`; none for one the protocol does
+    /// not allow.
+    pub fn handle(
+        &mut self,
+        request: Request,
+        screen: Option<CaptureGeometry>,
+    ) -> Vec<WindowListMessage> {
+        // A new session numbers its lists afresh.
+        if self.session_id != Some(request.session_id) {
+            self.session_id = Some(request.session_id);
+            self.last_event = None;
+            self.list = None;
+        }
+        if self.last_event.replace(request.event_id) == Some(request.event_id) {
+            return Vec::new();
+        }
+        if request.list_id == 0 {
+            return Vec::new();
+        }
+        match request.action {
+            WINDOW_ACTION_LIST => {
+                let windows = match &self.list {
+                    Some((id, windows)) if *id == request.list_id => windows,
+                    _ => {
+                        let windows = self.desktop.windows(screen);
+                        &self.list.insert((request.list_id, windows)).1
+                    }
+                };
+                let entries: Vec<_> = windows
+                    .iter()
+                    .map(|w| (w.flags, w.app.clone(), w.title.clone()))
+                    .collect();
+                window_list_messages(request.list_id, &entries)
+            }
+            WINDOW_ACTION_MOVE => {
+                let Ok(index) = u8::try_from(request.index) else {
+                    return Vec::new();
+                };
+                let window = self
+                    .list
+                    .as_ref()
+                    .filter(|(id, _)| *id == request.list_id)
+                    .and_then(|(_, windows)| windows.get(usize::from(index)));
+                let status = match (window, screen) {
+                    (None, _) => WindowMoveStatus::Gone,
+                    (Some(_), None) => WindowMoveStatus::NoScreen,
+                    (Some(window), Some(screen)) => self.desktop.move_to(window, screen),
+                };
+                if let (Some(window), WindowMoveStatus::Moved) = (window, status) {
+                    follow(window.pid);
+                }
+                tracing::info!(?status, "Moved a window to the iPad's screen as asked");
+                vec![WindowListMessage::Moved {
+                    list_id: request.list_id,
+                    index,
+                    status,
+                }]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The answers for one session, to send if it is still the current one.
+pub type Answer = (u32, Vec<WindowListMessage>);
+
+/// Runs a [`Broker`] on its own thread, and on Windows the dialog
+/// follower on another. Both end with the worker.
+pub struct Worker {
+    requests: std::sync::mpsc::Sender<(Request, Option<CaptureGeometry>)>,
+    #[cfg(windows)]
+    _follower: Option<self::windows::Follower>,
+}
+
+impl Worker {
+    /// `answers` gets the messages for each request, in order.
+    /// `screen` is the iPad's screen as capture last saw it, for the
+    /// follower.
+    pub fn spawn<D: Desktop + Send + 'static>(
+        desktop: D,
+        answers: tokio::sync::mpsc::UnboundedSender<Answer>,
+        #[cfg_attr(not(windows), allow(unused_variables))] screen: std::sync::Arc<
+            parking_lot::Mutex<Option<CaptureGeometry>>,
+        >,
+    ) -> Self {
+        let (requests, incoming) = std::sync::mpsc::channel::<(Request, Option<CaptureGeometry>)>();
+        let spawned = std::thread::Builder::new()
+            .name("window-move".into())
+            .spawn(move || {
+                let mut broker = Broker::new(desktop);
+                for (request, screen) in incoming {
+                    let messages = broker.handle(request, screen);
+                    if !messages.is_empty() && answers.send((request.session_id, messages)).is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "Could not start the thread that moves windows");
+        }
+        Self {
+            requests,
+            #[cfg(windows)]
+            _follower: self::windows::Follower::spawn(screen),
+        }
+    }
+
+    pub fn request(&self, request: Request, screen: Option<CaptureGeometry>) {
+        let _ = self.requests.send((request, screen));
+    }
+}
+
+/// The real desktop on Windows; elsewhere, one with no windows.
+#[cfg(windows)]
+pub use self::windows::WindowsDesktop as SystemDesktop;
+
+#[cfg(not(windows))]
+pub struct SystemDesktop;
+
+#[cfg(not(windows))]
+impl Desktop for SystemDesktop {
+    fn windows(&mut self, _: Option<CaptureGeometry>) -> Vec<WindowInfo> {
+        Vec::new()
+    }
+    fn move_to(&mut self, _: &WindowInfo, _: CaptureGeometry) -> WindowMoveStatus {
+        WindowMoveStatus::Failed
+    }
+}
+
+/// Where a window of `width` × `height` goes on a work area: centred, and
+/// no larger than the area, so its title bar is on the iPad's screen.
+pub fn placed(work: (i32, i32, i32, i32), width: i32, height: i32) -> (i32, i32, i32, i32) {
+    let (left, top, right, bottom) = work;
+    let width = width.clamp(1, (right - left).max(1));
+    let height = height.clamp(1, (bottom - top).max(1));
+    (
+        left + (right - left - width) / 2,
+        top + (bottom - top - height) / 2,
+        width,
+        height,
+    )
+}
+
+#[cfg(windows)]
+mod windows;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eternal_wire::v2::control::{WindowEntry, WINDOW_ON_SCREEN};
+
+    #[derive(Default)]
+    struct FakeDesktop {
+        windows: Vec<WindowInfo>,
+        lists_made: usize,
+        moved: Vec<isize>,
+        answer: Option<WindowMoveStatus>,
+    }
+
+    impl Desktop for &mut FakeDesktop {
+        fn windows(&mut self, _: Option<CaptureGeometry>) -> Vec<WindowInfo> {
+            self.lists_made += 1;
+            self.windows.clone()
+        }
+        fn move_to(&mut self, window: &WindowInfo, _: CaptureGeometry) -> WindowMoveStatus {
+            self.moved.push(window.handle);
+            self.answer.unwrap_or(WindowMoveStatus::Moved)
+        }
+    }
+
+    fn window(handle: isize, title: &str) -> WindowInfo {
+        WindowInfo {
+            handle,
+            pid: 10,
+            flags: 0,
+            app: "app".into(),
+            title: title.into(),
+        }
+    }
+
+    const SCREEN: CaptureGeometry = CaptureGeometry {
+        left: 1920,
+        top: 0,
+        width: 2360,
+        height: 1640,
+    };
+
+    fn ask(action: u16, list_id: u16, index: u16) -> Request {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        Request {
+            session_id: 1,
+            event_id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            action,
+            list_id,
+            index,
+        }
+    }
+
+    fn titles(messages: &[WindowListMessage]) -> Vec<String> {
+        messages
+            .iter()
+            .map(|m| match m {
+                WindowListMessage::Entry(WindowEntry { title, .. }) => title.clone(),
+                other => panic!("not an entry: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn asking_again_for_a_list_resends_it_unchanged_and_a_new_id_reads_the_desktop() {
+        let mut desktop = FakeDesktop {
+            windows: vec![window(1, "a"), window(2, "b")],
+            ..Default::default()
+        };
+        let mut broker = Broker::new(&mut desktop);
+        let first = broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), Some(SCREEN));
+        assert_eq!(titles(&first), ["a", "b"]);
+        broker.desktop.windows.reverse();
+        let again = broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), Some(SCREEN));
+        assert_eq!(again, first);
+        let fresh = broker.handle(ask(WINDOW_ACTION_LIST, 6, 0), Some(SCREEN));
+        assert_eq!(titles(&fresh), ["b", "a"]);
+        assert_eq!(broker.desktop.lists_made, 2);
+    }
+
+    #[test]
+    fn a_pick_moves_the_window_the_ipad_was_shown() {
+        let mut desktop = FakeDesktop {
+            windows: vec![window(1, "a"), window(2, "b")],
+            ..Default::default()
+        };
+        let mut broker = Broker::new(&mut desktop);
+        broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), Some(SCREEN));
+        broker.desktop.windows.reverse();
+        let answer = broker.handle(ask(WINDOW_ACTION_MOVE, 5, 1), Some(SCREEN));
+        assert_eq!(
+            answer,
+            vec![WindowListMessage::Moved {
+                list_id: 5,
+                index: 1,
+                status: WindowMoveStatus::Moved
+            }]
+        );
+        assert_eq!(desktop.moved, [2]);
+    }
+
+    #[test]
+    fn a_pick_from_an_old_list_another_session_or_past_the_end_is_gone() {
+        let mut desktop = FakeDesktop {
+            windows: vec![window(1, "a")],
+            ..Default::default()
+        };
+        let mut broker = Broker::new(&mut desktop);
+        broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), Some(SCREEN));
+        let status = |messages: Vec<WindowListMessage>| match messages.as_slice() {
+            [WindowListMessage::Moved { status, .. }] => *status,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            status(broker.handle(ask(WINDOW_ACTION_MOVE, 4, 0), Some(SCREEN))),
+            WindowMoveStatus::Gone
+        );
+        assert_eq!(
+            status(broker.handle(ask(WINDOW_ACTION_MOVE, 5, 1), Some(SCREEN))),
+            WindowMoveStatus::Gone
+        );
+        let other_session = Request {
+            session_id: 2,
+            ..ask(WINDOW_ACTION_MOVE, 5, 0)
+        };
+        assert_eq!(
+            status(broker.handle(other_session, Some(SCREEN))),
+            WindowMoveStatus::Gone
+        );
+        assert!(desktop.moved.is_empty());
+    }
+
+    fn dialog() -> Shape {
+        Shape {
+            visible: true,
+            owned: true,
+            titled: true,
+            width: 625,
+            height: 681,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_list_has_app_windows_and_dialogs_but_not_helpers_tools_or_hidden_ones() {
+        let app = Shape {
+            owned: false,
+            ..dialog()
+        };
+        assert_eq!(app.listed(), Some(false));
+        assert_eq!(dialog().listed(), Some(true));
+        let on_taskbar = Shape {
+            app_window: true,
+            ..dialog()
+        };
+        assert_eq!(on_taskbar.listed(), Some(false));
+        for hidden in [
+            Shape {
+                visible: false,
+                ..dialog()
+            },
+            Shape {
+                cloaked: true,
+                ..dialog()
+            },
+            Shape {
+                tool: true,
+                ..dialog()
+            },
+            Shape {
+                titled: false,
+                ..dialog()
+            },
+            // CLIP STUDIO PAINT's helpers are 1×1.
+            Shape {
+                width: 1,
+                height: 1,
+                ..dialog()
+            },
+        ] {
+            assert_eq!(hidden.listed(), None, "{hidden:?}");
+        }
+    }
+
+    #[test]
+    fn a_dialog_already_on_the_ipad_is_left_out_of_the_list() {
+        use eternal_wire::v2::control::{WINDOW_DIALOG, WINDOW_MINIMIZED, WINDOW_ON_SCREEN};
+        assert!(worth_listing(0));
+        assert!(worth_listing(WINDOW_ON_SCREEN));
+        assert!(worth_listing(WINDOW_DIALOG));
+        assert!(worth_listing(WINDOW_DIALOG | WINDOW_MINIMIZED));
+        assert!(!worth_listing(WINDOW_DIALOG | WINDOW_ON_SCREEN));
+    }
+
+    #[test]
+    fn only_a_dialog_of_a_moved_app_off_the_ipad_with_its_owner_on_it_follows() {
+        assert!(follows(&dialog(), true, false, true));
+        // At the PC: the iPad never moved this app.
+        assert!(!follows(&dialog(), false, false, true));
+        // Already there.
+        assert!(!follows(&dialog(), true, true, true));
+        // The owner went back to the PC's monitor.
+        assert!(!follows(&dialog(), true, false, false));
+        let app = Shape {
+            owned: false,
+            ..dialog()
+        };
+        assert!(!follows(&app, true, false, true));
+        let helper = Shape {
+            width: 1,
+            height: 1,
+            ..dialog()
+        };
+        assert!(!follows(&helper, true, false, true));
+    }
+
+    #[test]
+    fn a_moved_window_makes_its_app_followed_and_a_failed_one_does_not() {
+        let mut moved = window(1, "a");
+        moved.pid = 4_000_001;
+        let mut denied = window(2, "b");
+        denied.pid = 4_000_002;
+        let mut desktop = FakeDesktop {
+            windows: vec![moved, denied],
+            ..Default::default()
+        };
+        let mut broker = Broker::new(&mut desktop);
+        broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), Some(SCREEN));
+        broker.handle(ask(WINDOW_ACTION_MOVE, 5, 0), Some(SCREEN));
+        broker.desktop.answer = Some(WindowMoveStatus::Denied);
+        broker.handle(ask(WINDOW_ACTION_MOVE, 5, 1), Some(SCREEN));
+        assert!(is_followed(4_000_001));
+        assert!(!is_followed(4_000_002));
+    }
+
+    #[test]
+    fn the_second_copy_of_a_request_is_not_acted_on_again() {
+        let mut desktop = FakeDesktop {
+            windows: vec![window(1, "a")],
+            ..Default::default()
+        };
+        let mut broker = Broker::new(&mut desktop);
+        broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), Some(SCREEN));
+        let pick = ask(WINDOW_ACTION_MOVE, 5, 0);
+        assert_eq!(broker.handle(pick, Some(SCREEN)).len(), 1);
+        assert!(broker.handle(pick, Some(SCREEN)).is_empty());
+        assert_eq!(desktop.moved, [1]);
+    }
+
+    #[test]
+    fn a_pick_with_nothing_on_the_ipad_moves_nothing() {
+        let mut desktop = FakeDesktop {
+            windows: vec![window(1, "a")],
+            ..Default::default()
+        };
+        let mut broker = Broker::new(&mut desktop);
+        broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), None);
+        assert_eq!(
+            broker.handle(ask(WINDOW_ACTION_MOVE, 5, 0), None),
+            vec![WindowListMessage::Moved {
+                list_id: 5,
+                index: 0,
+                status: WindowMoveStatus::NoScreen
+            }]
+        );
+        assert!(desktop.moved.is_empty());
+    }
+
+    #[test]
+    fn the_desktops_answer_and_flags_reach_the_ipad() {
+        let mut on_screen = window(1, "a");
+        on_screen.flags = WINDOW_ON_SCREEN;
+        let mut desktop = FakeDesktop {
+            windows: vec![on_screen],
+            answer: Some(WindowMoveStatus::Denied),
+            ..Default::default()
+        };
+        let mut broker = Broker::new(&mut desktop);
+        let list = broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), Some(SCREEN));
+        assert!(matches!(&list[0], WindowListMessage::Entry(e) if e.flags == WINDOW_ON_SCREEN));
+        assert!(matches!(
+            broker
+                .handle(ask(WINDOW_ACTION_MOVE, 5, 0), Some(SCREEN))
+                .as_slice(),
+            [WindowListMessage::Moved {
+                status: WindowMoveStatus::Denied,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn a_zero_id_an_unknown_action_or_an_index_past_a_list_answer_nothing() {
+        let mut desktop = FakeDesktop::default();
+        let mut broker = Broker::new(&mut desktop);
+        assert!(broker
+            .handle(ask(WINDOW_ACTION_LIST, 0, 0), None)
+            .is_empty());
+        assert!(broker.handle(ask(9, 5, 0), None).is_empty());
+        assert!(broker
+            .handle(ask(WINDOW_ACTION_MOVE, 5, 300), None)
+            .is_empty());
+        assert_eq!(desktop.lists_made, 0);
+    }
+
+    #[test]
+    fn an_empty_desktop_still_answers() {
+        let mut desktop = FakeDesktop::default();
+        let mut broker = Broker::new(&mut desktop);
+        let list = broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), None);
+        assert!(matches!(&list[..], [WindowListMessage::Entry(e)] if e.count == 0));
+    }
+
+    #[test]
+    fn a_window_is_centred_and_shrunk_to_fit_the_work_area() {
+        let work = (1920, 0, 1920 + 2360, 1580);
+        assert_eq!(placed(work, 1000, 800), (1920 + 680, 390, 1000, 800));
+        assert_eq!(placed(work, 4000, 3000), (1920, 0, 2360, 1580));
+        assert_eq!(placed(work, 0, -5), (1920 + 1179, 789, 1, 1));
+    }
+
+    #[test]
+    fn the_worker_answers_in_order_on_its_own_thread() {
+        struct Shared(FakeDesktop);
+        impl Desktop for Shared {
+            fn windows(&mut self, s: Option<CaptureGeometry>) -> Vec<WindowInfo> {
+                (&mut self.0).windows(s)
+            }
+            fn move_to(&mut self, w: &WindowInfo, s: CaptureGeometry) -> WindowMoveStatus {
+                (&mut self.0).move_to(w, s)
+            }
+        }
+        let (answers, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let worker = Worker::spawn(
+            Shared(FakeDesktop {
+                windows: vec![window(1, "a")],
+                ..Default::default()
+            }),
+            answers,
+            Default::default(),
+        );
+        worker.request(ask(WINDOW_ACTION_LIST, 5, 0), Some(SCREEN));
+        worker.request(ask(WINDOW_ACTION_MOVE, 5, 0), Some(SCREEN));
+        let (session, list) = received.blocking_recv().unwrap();
+        assert_eq!((session, titles(&list)), (1, vec!["a".to_string()]));
+        let (_, moved) = received.blocking_recv().unwrap();
+        assert!(matches!(
+            moved.as_slice(),
+            [WindowListMessage::Moved {
+                status: WindowMoveStatus::Moved,
+                ..
+            }]
+        ));
+    }
+}

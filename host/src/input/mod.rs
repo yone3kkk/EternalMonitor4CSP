@@ -66,6 +66,10 @@ pub const KIND_FINGER: u8 = 7;
 /// EternalMonitor4CSP fork: an Apple Pencil double tap or squeeze, for
 /// `HOSTCAP_PENCIL_ACTIONS` (see [`pencil_actions`]).
 pub const KIND_PENCIL_ACTION: u8 = 8;
+/// EternalMonitor4CSP fork: a window list request or pick, for
+/// `HOSTCAP_WINDOWS`. The transport hands it to `crate::window_move`; it
+/// never reaches the injector.
+pub const KIND_WINDOW: u8 = 9;
 
 /// Phases (`InputEvent.phase`).
 pub const PHASE_BEGAN: u8 = 0;

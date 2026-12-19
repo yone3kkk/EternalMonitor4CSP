@@ -10,6 +10,8 @@ struct DisplayView: View {
     @State private var hudDismissTask: Task<Void, Never>?
     @State private var showQualityPopover = false
     @State private var showSettings = false
+    /// Fork: the PC's windows, to move one here (`WindowListSheet`).
+    @State private var showWindows = false
     @State private var showKeyboard = false
     // The picture fades in once the view is on screen.
     @State private var appeared = false
@@ -28,7 +30,7 @@ struct DisplayView: View {
                     MetalView()
                         .ignoresSafeArea()
                         .opacity(appeared ? 1 : 0)
-                    TouchRelayView(keyboardVisible: $showKeyboard, active: !showSettings && !connectionManager.signalLost, onToggleHUD: { toggleHUD() })
+                    TouchRelayView(keyboardVisible: $showKeyboard, active: !showSettings && !showWindows && !connectionManager.signalLost, onToggleHUD: { toggleHUD() })
                         .ignoresSafeArea()
                 } else {
                     // One gesture, one meaning: tap toggles the HUD.
@@ -157,11 +159,16 @@ struct DisplayView: View {
             UIApplication.shared.isIdleTimerDisabled = keepAwake
         }
         .sheet(isPresented: $showSettings) { SettingsView().appLanguage() }
+        .sheet(isPresented: $showWindows) { WindowListSheet().appLanguage() }
         .onChange(of: showKeyboard) { _, presented in
             if presented { hudDismissTask?.cancel(); showHUD = true }
             else { scheduleHUDDismiss() }
         }
         .onChange(of: showSettings) { _, presented in
+            if presented { showKeyboard = false; hudDismissTask?.cancel() }
+            else { scheduleHUDDismiss() }
+        }
+        .onChange(of: showWindows) { _, presented in
             if presented { showKeyboard = false; hudDismissTask?.cancel() }
             else { scheduleHUDDismiss() }
         }
@@ -384,6 +391,17 @@ struct DisplayView: View {
             .accessibilityLabel(settings.pictureFit == .fit ? L("Fill the screen") : L("Show the whole picture"))
             .accessibilityIdentifier("display.pictureFit")
 
+            if connectionManager.sessionHasWindows {
+                Button { showWindows = true } label: {
+                    Image(systemName: "macwindow.on.rectangle")
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 40, height: 40)
+                }
+                .buttonStyle(PillButtonStyle())
+                .accessibilityLabel(L("Windows on the PC"))
+                .accessibilityIdentifier("display.windows")
+            }
+
             Button { showSettings = true } label: {
                 Image(systemName: "gearshape")
                     .font(.system(size: 15, weight: .medium))
@@ -600,7 +618,7 @@ struct DisplayView: View {
     private func scheduleHUDDismiss() {
         hudDismissTask?.cancel()
         withAnimation(Motion.gentle) { showHUD = true }
-        guard !showKeyboard && !showSettings && !connectionManager.signalLost && !voiceOverRunning else { return }
+        guard !showKeyboard && !showSettings && !showWindows && !connectionManager.signalLost && !voiceOverRunning else { return }
         hudDismissTask = Task {
             try? await Task.sleep(for: .seconds(5))
             if !Task.isCancelled {

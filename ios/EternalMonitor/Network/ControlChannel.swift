@@ -39,6 +39,9 @@ final class ControlChannel {
     var reportProvider: (() -> ReceiverReport)?
     /// Takes the PC's pointer when the PC sends it apart from the video.
     var pointer: PointerOverlay?
+    /// EternalMonitor4CSP fork: the PC's open windows and how moving one
+    /// went (`WindowPicker`).
+    var onWindowList: ((WindowListMessage) -> Void)?
 
     private let queue: DispatchQueue
     private let send: (Data) -> Void
@@ -253,6 +256,10 @@ final class ControlChannel {
             guard header.sessionId == sessionId, sessionId != 0,
                   hostCaps & HelloAck.hostCapPointer != 0 else { return }
             pointer?.handle(state, msgSeq: header.msgSeq)
+        case .windowList(let message):
+            guard header.sessionId == sessionId, sessionId != 0,
+                  hostCaps & HelloAck.hostCapWindows != 0 else { return }
+            onWindowList?(message)
         default:
             break
         }

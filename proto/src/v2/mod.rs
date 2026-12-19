@@ -65,6 +65,10 @@ pub enum PacketType {
     Identify = 0x1A,
     /// Host → client: the answer to [`PacketType::Identify`].
     Identity = 0x1B,
+    /// EternalMonitor4CSP fork: host → client open windows and the outcome
+    /// of moving one, for [`control::HOSTCAP_WINDOWS`]. Far from the numbers
+    /// upstream hands out next.
+    WindowList = 0x60,
     /// Reserved. Not sent in v2.0.
     Error = 0x7F,
 }
@@ -90,6 +94,7 @@ impl PacketType {
             0x20 => Self::InputEvent,
             0x1A => Self::Identify,
             0x1B => Self::Identity,
+            0x60 => Self::WindowList,
             0x7F => Self::Error,
             _ => return None,
         })
