@@ -4,7 +4,7 @@ import Foundation
 /// still estimates, until the measured force arrives
 /// (`touchesEstimatedPropertiesUpdated`).
 ///
-/// On the owner's iPad Pro every stroke began at the same estimated pressure
+/// On the owner's iPad Air (M3) every stroke began at the same estimated pressure
 /// (67 of 1000) for its first 12-30 ms, whatever the hand did, so a light
 /// stroke started with a bump (device test, 2026-12-16). Windows cannot take
 /// back a painted sample, so the samples wait instead: the start of a stroke

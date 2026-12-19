@@ -7,7 +7,7 @@
 - 本家のドキュメント（README.md / CONTRIBUTING.md / ARCHITECTURE.md / docs/）は英語のまま書き換えない。fork 固有の説明は、この CLAUDE.md、`fork/`、`docs/decisions.md` 末尾の「Fork decisions」節にまとめる（`docs/` は本家の公開サイトなので fork の資料を置かない）。
 
 ## 1. 目的
-[EternalMonitor](https://github.com/sidebandstudio/EternalMonitor)（MIT、Sideband Studio）の fork として、Windows 版 CLIP STUDIO PAINT PRO（以下クリスタ）を iPad Pro と Apple Pencil で液タブのように使うための目玉機能を足す。
+[EternalMonitor](https://github.com/sidebandstudio/EternalMonitor)（MIT、Sideband Studio）の fork として、Windows 版 CLIP STUDIO PAINT PRO（以下クリスタ）を iPad と Apple Pencil で液タブのように使うための目玉機能を足す。
 
 - 目玉機能：**パームリジェクションと指ジェスチャー**。ペンは描画専用、指はキャンバス操作専用（移動・拡大縮小・回転・取り消し）。手のひらの誤入力は出さない。モード・閾値・割り当てはホスト側で切り替える。
 - 配信、ペン入力（筆圧・傾き・ホバー）、ペアリング、拡張画面などは本家の実装をそのまま使う。
@@ -21,7 +21,7 @@
 |---|---|
 | メイン機 | Windows 11 Pro、RTX 3060。Claude Code はこの機械で動かす |
 | サブ機 | Windows 11 Home（フェーズ2で確認） |
-| iPad | iPad Pro と Apple Pencil Pro（第2世代は持っていない） |
+| iPad | iPad Air 11 インチ（M3、60Hz）と Apple Pencil Pro。iPad Pro・Apple Pencil 第2世代は持っていない |
 | Mac | なし（購入予定なし）。iOS のビルドは GitHub Actions の macOS ランナーで行う |
 | iPad へのインストール | AltStore Classic ＋ Windows の AltServer（無料 Apple ID、7日ごとに再署名。同じ Wi-Fi で AltServer が動いていれば自動更新） |
 | 仮想ディスプレイ | 既存の Virtual Display Driver（MikeTheTech、`C:\VirtualDisplayDriver`）を EternalMonitor と共有 |
@@ -30,9 +30,9 @@
 注意：Apple Pencil（USB-C）は筆圧に非対応なので、検証には使わないこと。
 
 ## 3. 現在のフェーズ
-**フェーズ1.6：Apple Pencil のダブルタップ・スクイーズ・バレルロール（メイン機）。** フェーズ0・1・1.5は完了（結果は `fork/phases.md`）。完了条件は `fork/phases.md` のフェーズ1.6を参照。
+**フェーズ1.6：Apple Pencil のダブルタップ・スクイーズ（メイン機。バレルロールは見送り）。** フェーズ0・1・1.5は完了（結果は `fork/phases.md`）。完了条件は `fork/phases.md` のフェーズ1.6を参照。
 
-全体：0 ビルドとインストール → 1 方式A/Bの試作と本実装（メイン機）→ 1.5 ペンのあとマウスを元の位置に戻す（メイン機）→ 1.6 Apple Pencil のダブルタップ・スクイーズ・バレルロール（メイン機）→ 1.7 開いているウィンドウを iPad の拡張画面へ移す（メイン機）→ 2 Home 機での確認、拡張画面の不具合調査、長時間の安定性 → 最終：本家へ出す形への整形と提案（できれば Tailscale 経由も試す）。各フェーズの完了条件を満たしてから次へ進む。フェーズが進んだらこの節を書き換える。
+全体：0 ビルドとインストール → 1 方式A/Bの試作と本実装（メイン機）→ 1.5 ペンのあとマウスを元の位置に戻す（メイン機）→ 1.6 Apple Pencil のダブルタップ・スクイーズ（メイン機）→ 1.65 本家の新しいリリースの取り込みと突き合わせ → 1.7 開いているウィンドウを iPad の拡張画面へ移す（メイン機）→ 2 Home 機での確認、拡張画面の不具合調査、長時間の安定性 → 最終：本家へ出す形への整形と提案（できれば Tailscale 経由も試す）。各フェーズの完了条件を満たしてから次へ進む。フェーズが進んだらこの節を書き換える。
 
 ## 4. 詳しい資料（必要なときだけ読む）
 | 読むとき | ファイル |
