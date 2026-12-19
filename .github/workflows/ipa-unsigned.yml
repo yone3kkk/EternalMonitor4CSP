@@ -62,9 +62,15 @@ jobs:
             -configuration Release -destination 'generic/platform=iOS' \
             -archivePath build/ipa/EternalMonitor.xcarchive \
             -derivedDataPath build/ipa/DerivedData \
-            "CURRENT_PROJECT_VERSION=$BUILD" \
+            "CURRENT_PROJECT_VERSION=$BUILD" "ETERNAL_DISTRIBUTION=TestFlight" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
-            archive > build-archive.log 2>&1 || { tail -80 build-archive.log; exit 1; }
+            archive > build-archive.log 2>&1 || {
+              # The compiler's errors come long before the tail, which only
+              # lists the failed commands.
+              grep -E -A3 ': (fatal )?error:' build-archive.log | head -120
+              tail -30 build-archive.log
+              exit 1
+            }
           tail -5 build-archive.log
       - name: Package the IPA
         run: |
