@@ -20,6 +20,7 @@
 Start-Log 'check-swift'
 
 $Sources = @(
+    'Core/HostWindowOpener.swift'
     'Core/WindowPicker.swift'
     'Input/FingerRelay.swift'
     'Input/KeyboardRelay.swift'
@@ -32,6 +33,7 @@ $Sources = @(
 )
 $Tests = @(
     'FingerRelayTests.swift'
+    'HostWindowOpenerTests.swift'
     'KeyboardRelayTests.swift'
     'PencilActionRelayTests.swift'
     'PencilForceHoldTests.swift'

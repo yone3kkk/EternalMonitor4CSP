@@ -1,6 +1,8 @@
 # 本家への issue 案：拡張画面で iPad だけを見ているとき、ホストのトレイに届かない
 
-fork 専用の資料。状態：**未投稿**（2026-12-20 に方針だけ決めた）。投稿したら issue の URL と日付をここに書く。
+fork 専用の資料。状態：**出さないことにした**（2026-12-20、オーナーと決定）。本家ではスタートメニューから開き直せばウィンドウが前に出るので、急がない要望になる。fork では、iPad の歯車のシートから PC のアプリの設定を開けるようにした（`docs/decisions.md` の 2026-12-20「iPad の設定シートから…」）。以下は検討の記録として残す。最終フェーズで本家に提案するときの参考にする。
+
+注意：スタートメニューの「EternalMonitor」は本家の版を指している。fork の版が動いているときに選ぶと、別のホストがもう一つ起動する（二重起動の判定は exe の場所ごとのため）。設定フォルダーが共通なので、同時に動かさない。
 
 ## 起きること
 - 本家のホストはタスクトレイに常駐し、設定画面もトレイから開く。
@@ -31,6 +33,33 @@ fork 専用の資料。状態：**未投稿**（2026-12-20 に方針だけ決め
   - B. PC 側の全体ショートカットで、マウスのあるモニターに設定画面を開く。
   - 見送った案：Windows の「タスクバーをすべてのディスプレイに表示する」（トレイのアイコンが出ないので解決しない見込み）。
 - 入れないもの：PC の名前、IP アドレス、ペアリングコード、ログ、デスクトップのスクリーンショット（CLAUDE.md 5.2）。fork の非公開の事情も書かない。
+
+## 文面の案（英語、未確認）
+2026-12-20 に Claude Code が書いた。本家のテンプレートは Feature request（`feature_request.yml`：What are you trying to do? / What would help? / Your setup）。同じ日に本家の issue を「tray」「settings second screen」で再検索し、重複はなかった。投稿前にオーナーが確かめること：
+- Windows 11 で「タスクバーをすべてのディスプレイに表示する」をオンにしても、iPad 側のタスクバーにトレイのアイコンが出ないこと（下の文面はこれを前提にしている）。
+- Your setup の値（OS、GPU、iPad、本家のバージョン）。
+
+**Title:** Second screen: no way to reach the host's settings when only looking at the iPad
+
+**What are you trying to do?**
+> I use the iPad as a second screen (extended, not mirrored) and sometimes work looking only at the iPad, with the PC's own monitor out of view. When I want to change a host setting, there is no way to get to it from there. The host lives in the system tray and its window closes to the tray, but the tray is only shown on the primary monitor's taskbar. Even with "Show my taskbar on all displays" turned on in Windows 11, the taskbar on the iPad's display has no tray icons, so the EternalMonitor icon can't be reached.
+>
+> Steps:
+> 1. Connect the iPad with Second screen.
+> 2. Close the host window to the tray and keep working on the iPad only.
+> 3. Try to open the host's settings from the iPad: there is no entry point.
+>
+> Switching to mirror mode works around it, but defeats the point of an extended display. This would also affect anyone using the iPad away from the PC's monitor, for example over a remote network.
+
+**What would help?**
+> Any way to open the host's settings window on the iPad's display. Two ideas, but you know the design best:
+> - A. An item on the iPad (for example in the stream settings sheet) that asks the host to open its settings window and place it on the iPad's display.
+> - B. A global shortcut on the PC that opens the settings window on the monitor where the mouse cursor is.
+>
+> I'm happy to try a PR if one of these, or another approach, fits your plans.
+
+**Your setup**
+> Windows 11 Pro, RTX 3060, iPad Air 11-inch (M3), EternalMonitor v0.3.x（投稿時の版に直す）
 
 ## 投稿のしかた
 - 公開の場に出るので、投稿の前にオーナーが文面を確認する。
