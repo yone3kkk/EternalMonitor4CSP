@@ -12,3 +12,9 @@ scripts/e2e_moved_pc.sh:generic-api-key:36
 scripts/e2e_pc_returns.sh:generic-api-key:33
 scripts/test_artifact_secrets.py:private-key:16
 scripts/test_testflight_review.py:private-key:281
+host/src/settings.rs:generic-api-key:367
+host/src/settings.rs:generic-api-key:416
+host/src/settings.rs:generic-api-key:421
+host/src/settings.rs:generic-api-key:435
+host/src/settings.rs:generic-api-key:510
+host/src/settings.rs:generic-api-key:538
