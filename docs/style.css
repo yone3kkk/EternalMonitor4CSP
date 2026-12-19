@@ -893,6 +893,10 @@ small { font-size: 0.875rem; }
 .dl-actions { margin-top: 22px; }
 .dl-meta { margin-top: 10px; font-size: 0.875rem; color: var(--faint); }
 .dl-meta a { color: var(--muted); }
+.ipad-beta { margin-top: 22px; border-top: 1px solid var(--border); }
+.ipad-beta summary { padding-block: 16px; color: var(--muted); cursor: pointer; font-weight: 500; }
+.ipad-beta summary:hover, .ipad-beta[open] summary { color: var(--text); }
+.ipad-beta .install-steps { margin: 0 0 16px; }
 /* Stable or Beta: links shaped like the home page's .sw switches. */
 .channel-switch { margin-top: 28px; }
 .channel-switch a {
@@ -1465,6 +1469,10 @@ fieldset { border: 0; min-width: 0; }
   line-height: 1.1;
 }
 .post-list { margin-top: 24px; list-style: none; display: grid; gap: 12px; }
+.post-tray { margin-top: 24px; display: grid; gap: 24px; align-items: center; }
+.post-tray .post-list { margin-top: 0; }
+.post-tray img { justify-self: center; }
+@media (min-width: 780px) { .post-tray { grid-template-columns: 1fr 334px; gap: 32px; } }
 .post-list li { position: relative; padding-left: 22px; color: var(--muted); }
 .post-list li::before {
   content: "";

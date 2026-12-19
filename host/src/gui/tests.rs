@@ -1,8 +1,93 @@
 use super::page_stream::{
     audio_summary, capture_block_notice, firewall_fix_failure, firewall_fix_offered,
-    firewall_notice, second_screen_notice, software_fallback_body, usb_cable_notice, usb_summary,
+    firewall_notice, nvidia_driver_notice, second_screen_notice, software_fallback_notice,
+    usb_cable_notice, usb_summary,
 };
 use super::*;
+use crate::encoder::NvidiaDriverUpdate::{self, Supported, Unknown, Unsupported};
+
+fn software_fallback_body(
+    customized: bool,
+    nvidia_driver_outdated: bool,
+    detection_stalled: bool,
+    driver_vendors: &[crate::gpu::GpuVendor],
+) -> String {
+    software_fallback_notice(
+        customized,
+        nvidia_driver_outdated.then_some(Unknown),
+        detection_stalled,
+        driver_vendors,
+    )
+    .body
+}
+
+#[test]
+fn an_old_nvidia_card_leaves_the_processor_encoding_without_restart() {
+    let notice = software_fallback_notice(false, Some(Unsupported), false, &[]);
+    assert_eq!(
+        notice.body,
+        "The NVIDIA graphics card on this PC is too old to encode video. The processor encodes it instead, so the picture may lag and the PC may run hot."
+    );
+    assert!(!notice.offer_restart);
+}
+
+#[test]
+fn a_confirmed_old_nvidia_card_takes_priority_over_custom_settings() {
+    let notice = software_fallback_notice(true, Some(Unsupported), false, &[]);
+    assert_eq!(
+        notice,
+        software_fallback_notice(false, Some(Unsupported), false, &[])
+    );
+    assert!(!notice.offer_recommended_settings);
+    assert!(!notice.offer_restart);
+}
+
+#[test]
+fn an_old_nvidia_card_leaves_another_card_encoding_without_restart() {
+    let notice = nvidia_driver_notice(false, Some(Unsupported), "", "h264_qsv").unwrap();
+    assert_eq!(
+        notice.body,
+        "The NVIDIA graphics card on this PC is too old to encode video. Another graphics card encodes it instead, so the picture may lag."
+    );
+    assert!(!notice.offer_restart);
+}
+
+fn notices_for_an_outdated_nvidia_driver(
+    update: NvidiaDriverUpdate,
+) -> [super::page_stream::EncoderNotice; 2] {
+    [
+        software_fallback_notice(false, Some(update), false, &[]),
+        nvidia_driver_notice(false, Some(update), "", "h264_qsv").unwrap(),
+    ]
+}
+
+#[test]
+fn a_supported_nvidia_card_can_update_its_driver_and_restart() {
+    for notice in notices_for_an_outdated_nvidia_driver(Supported) {
+        assert!(notice.offer_restart);
+        assert!(
+            notice
+                .body
+                .contains("Update the NVIDIA driver to version 570 or newer, then click Restart."),
+            "{}",
+            notice.body,
+        );
+    }
+}
+
+#[test]
+fn an_unknown_nvidia_card_keeps_the_conditional_update_advice() {
+    for (notice, fallback) in notices_for_an_outdated_nvidia_driver(Unknown)
+        .into_iter()
+        .zip(["the processor", "the other graphics card"])
+    {
+        assert!(notice.offer_restart);
+        assert!(notice.body.contains("if your graphics card supports it"));
+        assert!(notice
+            .body
+            .ends_with(&format!("Older cards keep using {fallback}.")));
+    }
+}
 
 /// A fix that failed says so in its own banner, whatever the firewall
 /// reads now. One that worked, or a No to the Windows prompt, says nothing.
@@ -270,9 +355,22 @@ fn cable_notice_stays_hidden_while_an_ipad_streams_over_usb() {
 }
 
 #[test]
+fn update_tick_uses_logic_only_when_eframe_skips_the_ui() {
+    let mut viewport = egui::ViewportInfo::default();
+    assert!(!update_tick_in_logic(&viewport));
+    viewport.minimized = Some(true);
+    assert!(update_tick_in_logic(&viewport));
+    viewport.minimized = Some(false);
+    viewport.occluded = Some(false);
+    assert!(!update_tick_in_logic(&viewport));
+    viewport.occluded = Some(true);
+    assert!(update_tick_in_logic(&viewport));
+}
+
+#[test]
 fn a_connected_ipad_without_a_picture_is_not_shown_as_streaming() {
     let mut snap = StatsSnapshot::take();
-    snap.pipeline_running = true;
+    snap.stream_status = Some(StreamStatus::Running);
     let mut client = ClientSnapshot {
         info: Some(ClientInfo {
             device_name: "iPad".into(),
@@ -483,7 +581,7 @@ fn an_outdated_nvidia_driver_is_named_with_the_version_to_install() {
         "{body}"
     );
     assert!(body.contains("Restart"), "{body}");
-    // Kepler cards (GTX 600/700) stop at driver 470 and can't install 570.
+    // With no generation known, the advice leaves room for older cards.
     assert!(body.contains("if your graphics card supports it"), "{body}");
     assert!(
         body.contains("Older cards keep using the processor"),
@@ -498,6 +596,101 @@ fn an_outdated_nvidia_driver_is_named_with_the_version_to_install() {
         software_fallback_body(true, false, false, &[])
     );
     assert!(!software_fallback_body(false, false, false, &[]).contains("570"));
+}
+
+/// Field case (Nov 2026): an RTX 3060 on driver 566.36 beside Intel Iris
+/// Xe. NVENC refused the old driver and Quick Sync took over, so no software
+/// fallback notice showed and nothing said to update the NVIDIA driver.
+#[test]
+fn an_outdated_nvidia_driver_is_named_when_another_graphics_card_encodes() {
+    // Automatic (whichever card detection tried first: AMF that failed
+    // before NVENC refused the driver, too), or an NVENC override, with
+    // Quick Sync or AMF open.
+    for chosen in ["", "h264_nvenc", "hevc_nvenc"] {
+        for active in ["h264_qsv", "hevc_qsv", "h264_amf", "hevc_amf"] {
+            let body = nvidia_driver_notice(false, Some(Unknown), chosen, active)
+                .unwrap()
+                .body;
+            assert!(
+                body.contains("NVIDIA driver to version 570 or newer"),
+                "{body}"
+            );
+            assert!(body.contains("if your graphics card supports it"), "{body}");
+            assert!(body.contains("then click Restart"), "{body}");
+            assert!(body.contains("another graphics card encodes it"), "{body}");
+            assert!(!body.contains("processor"), "{body}");
+            for jargon in [
+                "NVENC",
+                "QSV",
+                "Quick Sync",
+                "AMF",
+                "API",
+                "encoder",
+                "http",
+            ] {
+                assert!(!body.contains(jargon), "{body}");
+            }
+        }
+    }
+    // The processor encodes: the software fallback notice says it, as before.
+    assert_eq!(
+        nvidia_driver_notice(true, Some(Unknown), "", "h264_qsv"),
+        None
+    );
+    assert_eq!(
+        nvidia_driver_notice(true, Some(Unknown), "", "libx264"),
+        None
+    );
+    assert!(software_fallback_body(false, true, false, &[])
+        .contains("Older cards keep using the processor"));
+    // NVENC refused the driver before Quick Sync or AMF opened (or while
+    // the processor opens on an NVIDIA-only PC).
+    assert_eq!(nvidia_driver_notice(false, Some(Unknown), "", ""), None);
+    // NVENC failed for another reason.
+    assert_eq!(nvidia_driver_notice(false, None, "", "h264_qsv"), None);
+    // An AMD, Intel or processor encoder chosen in Settings (an override
+    // FFmpeg lacks starts as Automatic: see `encoder::applied_encoder`).
+    for chosen in ["h264_qsv", "hevc_qsv", "h264_amf", "hevc_amf", "libx264"] {
+        for active in ["h264_qsv", "h264_amf"] {
+            assert_eq!(
+                nvidia_driver_notice(false, Some(Unknown), chosen, active),
+                None
+            );
+        }
+    }
+}
+
+/// The notice follows the encoder the running pipeline has open.
+#[test]
+fn the_nvidia_driver_notice_follows_the_open_encoder() {
+    let notice = |stats: &crate::stats::PipelineStats| {
+        nvidia_driver_notice(
+            stats.using_software_fallback,
+            stats.nvidia_driver_update(),
+            &stats.encoder_override,
+            &stats.active_encoder,
+        )
+        .is_some()
+    };
+    let mut stats = crate::stats::PipelineStats::default();
+    stats.nvidia_driver_outdated = true;
+    stats.mark_pipeline_started();
+    stats.note_encoder_opened("h264_qsv", true);
+    assert!(notice(&stats));
+    // A session dropped to reopen (Quick Sync refusing a bitrate on the
+    // open session) keeps the notice until the reopen returns: on Quick
+    // Sync again, or on the processor while it opens in the background.
+    stats.note_encoder_opened("h264_qsv", true);
+    assert!(notice(&stats));
+    stats.note_encoder_opened("libx264", true);
+    assert!(!notice(&stats));
+    stats.note_encoder_opened("h264_qsv", true);
+    assert!(notice(&stats));
+    // Stopped, then the open still going on returns.
+    stats.mark_pipeline_stopped();
+    assert!(!notice(&stats));
+    stats.note_encoder_opened("h264_qsv", true);
+    assert!(!notice(&stats));
 }
 
 #[test]
@@ -1626,6 +1819,55 @@ fn a_segmented_pill_stays_in_the_control_when_an_option_goes_away() {
     assert_eq!(once_auto_is_gone, pill_x(&without_auto, 3));
 }
 
+#[test]
+fn keyboard_focus_stays_on_its_segment_when_an_option_goes_away() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx, i18n::Lang::En);
+    let with_auto = [(0, "Automatic"), (1, "Auto"), (2, "BGRA"), (3, "YUV420")];
+    let without_auto = [(0, "Automatic"), (2, "BGRA"), (3, "YUV420")];
+    let mut value = 1;
+    let mut time = 0.0;
+    let mut press = |key: Option<egui::Key>, value: &mut i32| {
+        time += 1.0;
+        let events = key
+            .map(|key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .into_iter()
+            .collect();
+        let input = egui::RawInput {
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let options: &[(i32, &str)] = if *value == 1 {
+            &with_auto
+        } else {
+            &without_auto
+        };
+        ctx.run_ui(input, |ui| {
+            widgets::segmented(ui, "encoder-input", value, options);
+        })
+        .drop_without_applying_deltas();
+    };
+
+    press(None, &mut value);
+    // Tab to Automatic, Auto, then BGRA, and choose it.
+    for _ in 0..3 {
+        press(Some(egui::Key::Tab), &mut value);
+    }
+    press(Some(egui::Key::Enter), &mut value);
+    assert_eq!(value, 2);
+    // Auto is gone, so BGRA moves into Auto's place. Enter again keeps BGRA.
+    press(None, &mut value);
+    press(Some(egui::Key::Enter), &mut value);
+    assert_eq!(value, 2);
+}
+
 fn pill_x_a_second_later(
     ctx: &egui::Context,
     time: &mut f64,
@@ -1647,4 +1889,21 @@ fn pill_x_a_second_later(
         .expect("the selected pill is drawn");
     output.drop_without_applying_deltas();
     x
+}
+
+#[test]
+fn choosing_mirror_never_silently_switches_to_the_primary_monitor() {
+    let output = r"\\.\DISPLAY2";
+    assert_eq!(mode_target(output, output, false), None);
+    assert_eq!(mode_target("", "", false), None);
+    assert_eq!(
+        mode_target(output, output, true),
+        Some(CAPTURE_VIRTUAL_SENTINEL)
+    );
+    assert_eq!(mode_target(CAPTURE_VIRTUAL_SENTINEL, output, true), None);
+    assert_eq!(
+        mode_target(CAPTURE_VIRTUAL_SENTINEL, output, false),
+        Some(output)
+    );
+    assert_eq!(mode_target(CAPTURE_VIRTUAL_SENTINEL, "", false), Some(""));
 }

@@ -17,6 +17,9 @@
   #define AppVersion "0.0.0"
 #endif
 
+; Setup and Uninstall must also work when Windows PowerShell is missing from PATH.
+#define WindowsPowerShell "{sys}\WindowsPowerShell\v1.0\powershell.exe"
+
 [Setup]
 ; Native Windows Ink pen injection requires the Windows 10 1809 APIs.
 MinVersion=10.0.17763
@@ -214,17 +217,18 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""E
 #ifdef IncludeDriver
 ; Save the screens before the driver steps: starting the virtual display can leave a PC with no
 ; screen at all. The check after them puts the saved screens back only then. Both always exit 0.
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\display-guard.ps1"" -Action save -Path ""{tmp}\display-layout.json"""; Flags: runhidden waituntilterminated logoutput
+Filename: "{#WindowsPowerShell}"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\display-guard.ps1"" -Action save -Path ""{tmp}\display-layout.json"""; Flags: runhidden waituntilterminated logoutput
 ; The vendor setup prompts to uninstall an existing installation even with silent
 ; switches. Preserve an existing driver and install only when it is absent.
-Filename: "{app}\driver\vdd-setup-x64.exe"; Parameters: "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"; StatusMsg: "{cm:DriverStatus}"; Flags: waituntilterminated; Check: NeedsVddInstall; AfterInstall: RecordVddOwnership
+; Devices without a driver go first, so the vendor setup binds its package only to the one it adds.
+Filename: "{app}\driver\vdd-setup-x64.exe"; Parameters: "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"; StatusMsg: "{cm:DriverStatus}"; Flags: waituntilterminated; BeforeInstall: RemoveDriverlessVddDevices; Check: NeedsVddInstall; AfterInstall: RecordVddOwnership
 ; Register the enable/disable scheduled tasks and leave the virtual display OFF by default —
 ; EternalMonitor turns it on only while streaming to it, so there's no phantom monitor.
 ; A preserved driver whose device was removed or broke is repaired first.
 ; Even after a driver failure, replace the task definitions for future runs.
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\vdd-tasks-setup.ps1"" -ResultMarker ""{tmp}\vdd-tasks-verified"""; StatusMsg: "{cm:DisplayStatus}"; Flags: runhidden waituntilterminated logoutput; BeforeInstall: PrepareVddTasks; AfterInstall: FinishVddTasks
+Filename: "{#WindowsPowerShell}"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\vdd-tasks-setup.ps1"" -ResultMarker ""{tmp}\vdd-tasks-verified"""; StatusMsg: "{cm:DisplayStatus}"; Flags: runhidden waituntilterminated logoutput; BeforeInstall: PrepareVddTasks; AfterInstall: FinishVddTasks
 ; Check the screens after the display steps, including after a failure.
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\display-guard.ps1"" -Action check -Path ""{tmp}\display-layout.json"""; Flags: runhidden waituntilterminated logoutput
+Filename: "{#WindowsPowerShell}"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\display-guard.ps1"" -Action check -Path ""{tmp}\display-layout.json"""; Flags: runhidden waituntilterminated logoutput
 #endif
 ; Launch the app at the end.
 Filename: "{app}\EternalMonitor-host.exe"; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent; Check: VddInstallSucceeded
@@ -234,11 +238,11 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""EternalMonitor Host TCP"""; Flags: runhidden waituntilterminated; RunOnceId: "EternalMonitorFirewallTCP"
 #ifdef IncludeDriver
 ; Remove the scheduled tasks and disable the device before removing an owned driver.
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\vdd-tasks-remove.ps1"""; Flags: runhidden; RunOnceId: "VddTasksRemove"
+Filename: "{#WindowsPowerShell}"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\vdd-tasks-remove.ps1"""; Flags: runhidden; RunOnceId: "VddTasksRemove"
 ; Always record this entry to supersede older VddUninstall commands on upgrade.
 ; A Check that returns false at install time leaves the old command in place.
 ; The helper checks ownership when the uninstaller actually runs.
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\vdd-driver-remove.ps1"""; Flags: runhidden waituntilterminated; RunOnceId: "VddUninstall"
+Filename: "{#WindowsPowerShell}"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\vdd-driver-remove.ps1"""; Flags: runhidden waituntilterminated; RunOnceId: "VddUninstall"
 #endif
 
 [UninstallDelete]
@@ -298,6 +302,10 @@ end;
 #ifdef IncludeDriver
 const
   VddRegistryKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VirtualDisplayDriver_is1';
+  { The repair step writes the instance id of the device it kept here. }
+  VddKeptPath = '{tmp}\vdd-kept.txt';
+  { The check, and the repair step when Windows bound the package to no device. }
+  VddNotBoundMessage = 'Windows did not finish installing the virtual display driver. Run setup while signed into Windows and approve its publisher prompt. If the driver already exists, repair it before trying again.';
 
 function ReadVddRegistration(var Directory, Version: String): Boolean;
 begin
@@ -355,10 +363,10 @@ var
 begin
   { [Run] ignores a child process's exit code. Check the actual PnP binding
     explicitly, including upgrades that preserve an existing registration. }
-  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-      '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\scripts\vdd-driver-verify.ps1') + '"',
+  if not Exec(ExpandConstant('{#WindowsPowerShell}'),
+      '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\scripts\vdd-driver-verify.ps1') + '" -KeptPath "' + ExpandConstant(VddKeptPath) + '"',
       '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
-    FailVddStep('Windows did not finish installing the virtual display driver. Run setup while signed into Windows and approve its publisher prompt. If the driver already exists, repair it before trying again.');
+    FailVddStep(VddNotBoundMessage);
 end;
 
 procedure RepairVddDriver;
@@ -367,17 +375,26 @@ var
   Message: String;
 begin
   { Setup keeps an existing driver instead of running its setup again. When
-    Setup installed it and no device works, put one back (exit codes in the
-    script). A driver another app installed is left alone. }
-  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-      '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\scripts\vdd-driver-repair.ps1') + '"',
-      '', SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+    Setup installed it, leave one working device: put one back when none
+    works, and remove the extra ones its rules allow (exit codes in the
+    script). A driver another app installed is left alone. The device kept is
+    named for the check after the tasks. }
+  if not ExecAndLogOutput(ExpandConstant('{#WindowsPowerShell}'),
+      '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\scripts\vdd-driver-repair.ps1') + '" -KeptPath "' + ExpandConstant(VddKeptPath) + '"',
+      '', SW_HIDE, ewWaitUntilTerminated, ExitCode, nil) then
     ExitCode := -1;
   if ExitCode = 0 then
     exit;
+  { A working device is kept beside extra ones the script may not remove.
+    Second screen may mirror on this PC, but Setup goes on. }
+  if ExitCode = 12 then begin
+    Log('Virtual Display Driver repair kept extra devices. The script logged which and why.');
+    exit;
+  end;
   case ExitCode of
     10: Message := 'Another app installed the virtual display driver, and none of its displays works. EternalMonitor does not change another app''s driver. Repair it in that app, or uninstall "Virtual Display Driver" in Windows Settings > Apps > Installed apps, then run this setup again.';
     11: Message := 'The virtual display driver''s files are missing. Uninstall "Virtual Display Driver" in Windows Settings > Apps > Installed apps, then run this setup again.';
+    13: Message := VddNotBoundMessage;
   else
     Message := 'Setup could not repair the virtual display driver. Restart the PC and run this setup again. If it still fails, uninstall "Virtual Display Driver" in Windows Settings > Apps > Installed apps, then run this setup again.';
   end;
@@ -396,7 +413,7 @@ var
   ExitCode: Integer;
 begin
   try
-    if ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    if ExecAndLogOutput(ExpandConstant('{#WindowsPowerShell}'),
         '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\scripts\') +
         Script + '" ' + Args, '', SW_SHOWNORMAL, ewWaitUntilTerminated, ExitCode, nil) then
       Log(Step + ' exited with code ' + IntToStr(ExitCode))
@@ -431,11 +448,19 @@ begin
     VerifyVddDriver;
 end;
 
+{ Before the vendor setup: a device without a driver shows nothing for anyone,
+  and the package would bind to it too. A failure is logged, never fatal. }
+procedure RemoveDriverlessVddDevices;
+begin
+  RunVddTaskStep('vdd-driver-repair.ps1', '-RemoveDriverless', 'Driverless Virtual Display Driver device removal');
+end;
+
+{ The repair step runs next and the driver check after the tasks, on the
+  device the repair step kept. }
 procedure RecordVddOwnership;
 var
   Directory, Version: String;
 begin
-  VerifyVddDriver;
   if not ReadVddRegistration(Directory, Version) then
     RaiseException('Virtual Display Driver installation did not register successfully.');
   if not FileExists(AddBackslash(Directory) + 'unins000.exe') then
