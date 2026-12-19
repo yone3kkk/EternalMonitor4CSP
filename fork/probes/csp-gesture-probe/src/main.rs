@@ -41,8 +41,8 @@ mod win {
         MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
         KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_ABSOLUTE,
         MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK,
-        MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_CONTROL, VK_SHIFT,
-        VK_E, VK_SPACE, VK_Y, VK_Z,
+        MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_CONTROL, VK_E, VK_SHIFT,
+        VK_SPACE, VK_Y, VK_Z,
     };
     use windows::Win32::UI::Input::Pointer::{
         InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_DOWN, POINTER_FLAG_FIRSTBUTTON,
@@ -50,9 +50,9 @@ mod win {
         POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_PEN_INFO, POINTER_TOUCH_INFO,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetSystemMetrics, PEN_MASK_PRESSURE, PT_PEN, PT_TOUCH, SM_CXSCREEN,
-        SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-        TOUCH_MASK_CONTACTAREA, TOUCH_MASK_PRESSURE,
+        GetCursorPos, GetSystemMetrics, PEN_MASK_PRESSURE, PEN_MASK_ROTATION, PT_PEN, PT_TOUCH,
+        SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN, TOUCH_MASK_CONTACTAREA, TOUCH_MASK_PRESSURE,
     };
 
     /// Roughly the iPad's 120 Hz touch rate, so CSP sees a realistic stream.
@@ -78,6 +78,7 @@ mod win {
         ("hold-e", "Pencil double tap idea: pen line, E held + pen stroke across it, E up + pen line"),
         ("hold-e-undo", "as hold-e, plus Ctrl+Z while E is still held"),
         ("tap-e", "E down for --hold ms then up, then a pen line (erases = eraser stayed)"),
+        ("pen-roll", "Pencil roll idea: five pen lines at barrel roll 0/45/90/135/180 deg, thickness measured"),
     ];
 
     #[derive(Clone, Copy)]
@@ -291,6 +292,26 @@ mod win {
                 sleep(Duration::from_millis(400));
                 pen_stroke(c.offset(0.0, -0.5 * r), c.offset(0.0, 0.5 * r));
             }
+            // Does CSP read a synthetic pen's barrel rotation? Each line keeps
+            // one roll and the same pressure, so with a flat tip whose
+            // direction follows "pen barrel rotation" only the roll can make
+            // the lines differ in thickness. Without that setting (or if CSP
+            // ignores the rotation) all five come out the same.
+            "pen-roll" => {
+                let rows: Vec<(u32, f64)> = ROLLS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &deg)| (deg, c.y + (i as f64 - 2.0) * 0.5 * r))
+                    .collect();
+                for &(deg, y) in &rows {
+                    let (from, to) = (Pt { x: c.x - r, y }, Pt { x: c.x + r, y });
+                    pen_stroke_with(from, to, |_| (600, Some(deg)));
+                    sleep(Duration::from_millis(300));
+                }
+                // Let CSP finish painting the last line before the grab.
+                sleep(Duration::from_millis(500));
+                report_thickness(c, r, &rows);
+            }
             _ => unreachable!(),
         }
         if let Some(w) = watcher {
@@ -496,7 +517,10 @@ mod win {
 
     // ---- A: synthetic pen, to check pen and touch devices coexist ---------
 
-    fn pen_frame(device: &Device, at: Pt, flags: u32, pressure: u32) {
+    /// Barrel roll of each `pen-roll` line, in degrees (POINTER_PEN_INFO's 0..=359).
+    const ROLLS: [u32; 5] = [0, 45, 90, 135, 180];
+
+    fn pen_frame(device: &Device, at: Pt, flags: u32, pressure: u32, rotation: Option<u32>) {
         let info = POINTER_TYPE_INFO {
             r#type: PT_PEN,
             Anonymous: POINTER_TYPE_INFO_0 {
@@ -508,8 +532,9 @@ mod win {
                         ptPixelLocation: at.point(),
                         ..Default::default()
                     },
-                    penMask: PEN_MASK_PRESSURE,
+                    penMask: PEN_MASK_PRESSURE | rotation.map_or(0, |_| PEN_MASK_ROTATION),
                     pressure,
+                    rotation: rotation.unwrap_or(0),
                     ..Default::default()
                 },
             },
@@ -520,6 +545,11 @@ mod win {
     }
 
     fn pen_stroke(from: Pt, to: Pt) {
+        pen_stroke_with(from, to, |t| (300 + (400.0 * t) as u32, None));
+    }
+
+    /// `sample(t)` gives the pressure and optional barrel rotation at `t` in 0..=1.
+    fn pen_stroke_with(from: Pt, to: Pt, sample: impl Fn(f64) -> (u32, Option<u32>)) {
         let handle = unsafe { CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT) }
             .expect("CreateSyntheticPointerDevice(PT_PEN)");
         let device = Device(handle);
@@ -528,30 +558,110 @@ mod win {
         let touching =
             POINTER_FLAG_INRANGE.0 | POINTER_FLAG_INCONTACT.0 | POINTER_FLAG_FIRSTBUTTON.0;
         // Hover first, as a real pen does, so CSP sees the pen approach.
+        let (_, roll0) = sample(0.0);
         for _ in 0..5 {
-            pen_frame(&device, at(0.0), hover, 0);
+            pen_frame(&device, at(0.0), hover, 0, roll0);
             sleep(FRAME);
         }
-        pen_frame(&device, at(0.0), touching | POINTER_FLAG_DOWN.0, 300);
+        let (p0, _) = sample(0.0);
+        pen_frame(&device, at(0.0), touching | POINTER_FLAG_DOWN.0, p0, roll0);
         for step in 1..=STEPS {
             sleep(FRAME);
             let t = step as f64 / STEPS as f64;
+            let (pressure, roll) = sample(t);
             pen_frame(
                 &device,
                 at(t),
                 touching | POINTER_FLAG_UPDATE.0,
-                300 + (400.0 * t) as u32,
+                pressure,
+                roll,
             );
         }
         sleep(FRAME);
+        let (_, roll1) = sample(1.0);
         pen_frame(
             &device,
             at(1.0),
             POINTER_FLAG_INRANGE.0 | POINTER_FLAG_UP.0,
             0,
+            roll1,
         );
         sleep(FRAME);
-        pen_frame(&device, at(1.0), POINTER_FLAG_UPDATE.0, 0);
+        pen_frame(&device, at(1.0), POINTER_FLAG_UPDATE.0, 0, roll1);
+    }
+
+    /// Grabs the screen around the `pen-roll` lines and prints each line's
+    /// thickness in pixels: the median, over the middle 60% of the line, of
+    /// the dark pixels in each column of its band. A still image is enough
+    /// here, so a GDI grab does instead of watch.rs's frame capture.
+    fn report_thickness(c: Pt, r: f64, rows: &[(u32, f64)]) {
+        use windows::Win32::Graphics::Gdi::{
+            BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+            GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+            DIB_RGB_COLORS, SRCCOPY,
+        };
+        let band = 0.25 * r;
+        let left = (c.x - r).round() as i32;
+        let top = (c.y - 1.0 * r - band).round() as i32;
+        let width = (2.0 * r).round() as i32;
+        let height = (2.0 * r + 2.0 * band).round() as i32;
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        unsafe {
+            let screen = GetDC(None);
+            let mem = CreateCompatibleDC(screen);
+            let bitmap = CreateCompatibleBitmap(screen, width, height);
+            let old = SelectObject(mem, bitmap);
+            BitBlt(mem, 0, 0, width, height, screen, left, top, SRCCOPY).expect("BitBlt");
+            SelectObject(mem, old);
+            let mut info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    // Negative: top-down rows, so row 0 is the top of the grab.
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let lines = GetDIBits(
+                mem,
+                bitmap,
+                0,
+                height as u32,
+                Some(pixels.as_mut_ptr().cast()),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            let _ = DeleteObject(bitmap);
+            let _ = DeleteDC(mem);
+            ReleaseDC(None, screen);
+            assert_eq!(lines, height, "GetDIBits");
+        }
+        let dark = |x: i32, y: i32| {
+            let i = ((y * width + x) * 4) as usize;
+            // Every channel low: black ink, but not the red test paper the
+            // `--watch` scenarios use (its luminance is low too).
+            pixels[i..i + 3].iter().all(|&v| v < 100)
+        };
+        eprintln!("roll_deg  thickness_px (median / min / max over the middle 60%)");
+        for &(deg, y) in rows {
+            let mid = (y - top as f64).round() as i32;
+            let (y0, y1) = ((mid as f64 - band) as i32, (mid as f64 + band) as i32);
+            let mut counts: Vec<u32> = ((0.2 * width as f64) as i32..(0.8 * width as f64) as i32)
+                .map(|x| (y0.max(0)..y1.min(height)).filter(|&y| dark(x, y)).count() as u32)
+                .collect();
+            counts.sort_unstable();
+            let median = counts[counts.len() / 2];
+            eprintln!(
+                "{deg:>8}  {median:>4} / {:>4} / {:>4}",
+                counts[0],
+                counts[counts.len() - 1]
+            );
+        }
+        eprintln!("same thickness on every line = CSP did not use the rotation (or the brush does not follow it)");
     }
 
     // ---- B: keyboard shortcuts and mouse --------------------------------
