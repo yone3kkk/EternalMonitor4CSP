@@ -107,6 +107,7 @@ fork 専用の資料。フェーズを進めるとき・完了を判断すると
 - 取り込み（2026-12-20）：本家の `main` は実際には 0.3.8 ベータ（`416d2f7b`、v0.3.7 を含む）まで進んでいた。最初は `beta` タグの付け替えで `git fetch` が失敗し、古い `upstream/main` を見ていた（`--tags` を付けると失敗する。付けなければ通る）。オーナーと決めて `upstream/main` を取り込んだ（main は `27af5ede`）。両方が触ったホストの5ファイル（`gui/mod.rs`、`gui/page_settings.rs`、`main.rs`、`settings.rs`、`transport/mod.rs`）も含め、衝突はなかった。check-host（テスト 1728 件、既知の `amf_honours_keyframe_requests` だけ失敗）・check-swift（36 件）が合格。
   - `sync-upstream.ps1` に `-Ref`（取り込み元。既定は `upstream/main`）を足した。本家はリリースをタグで切り、`main` に入るのが遅れることがあるため。
   - 本家の `enum_or_default`（読めない設定項目だけを既定値に戻し、項目名をログに出す）が入ったので、fork の `fingers`・`pencil` の読み込みもこれを使うようにした。
+  - .ipa のビルドが失敗した。原因は取り込みではなく、1.6 の `842bc856`（回転をやめた commit）が `ConnectionManager.swift` に閉じかっこを1つ残していたこと。このファイルは check-swift の対象外で、その commit のあと .ipa を作っていなかった。直してビルド 1012 を作った（`fork/out/ipa/run-50513222533/`）。教訓：UIKit 側のファイルを変えた commit は、フェーズを閉じる前に .ipa を一度作る。あわせて、ワークフローが失敗時にコンパイラのエラー行を出すようにした（以前は末尾 80 行だけで、エラーが見えなかった）。
 - 本家の新しい機能で fork と関わるもの：
   - ホストがシステムトレイに常駐するようになった（ウィンドウを閉じても終わらない。トレイのメニューから終了する）。1.7 の「ホストの設定画面が家のモニターに出る」困りごとに関わるので、1.7 の着手時に、トレイからの操作で足りる部分がないか確かめる。
   - iPad アプリの配布の判定（`Distribution`）：Info.plist の `EMDistribution` が `AppStore` 以外なら TestFlight 版として扱う。fork の .ipa は空なので TestFlight 版の扱いになり、更新の通知（TestFlight で更新する案内）は今までどおり出うる。実機で邪魔にならないか確かめる。
