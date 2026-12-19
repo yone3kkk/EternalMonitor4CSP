@@ -125,3 +125,29 @@ Scope reviewed: fork-added code across `host/src/input/`, `host/src/window_move/
 - **Held Pencil tool keys on disconnect and settings change**: `InputRelay::reset()` calls `self.pencil.forget()` and `self.held.release()` (injecting `KeyUp` for held `E`/`I`/`Space`), and `sync_pencil_settings()` releases any held key no longer assigned to a gesture.
 - **`FingerEdges` replay protection**: Bounded to `LIFTED_FINGERS = 32`, handles `u32` wraparound, and resets on `InputRelay::reset()`.
 - **Non-blocking window enumeration**: `WindowsDesktop::windows()` uses `InternalGetWindowText` and kernel-side queries rather than `WM_GETTEXT`, so hung apps do not stall window listing.
+
+## 確認結果（Claude Code、2026-12-20）
+上の指摘は agy-neon が書いたもの。それぞれをコードで確かめた結果と、直すかどうかの見立て。
+
+| # | 判定 | 見立て |
+|---|---|---|
+| 1 | 本当 | `due()` が `last_frame + 8ms` を返し続け、`gesture()` が変化なし・50ms 未満では `last_frame` を更新しないため、入力スレッドが待たずに回る（`pen_spaced_until` が `fingers.due()` を起床時刻に使う）。2本指の待ち（初期値 200ms）の間、50ms ごとに約 42ms。**直す** |
+| 2 | 本当だが影響は小さめ | 指が離れた合図が2回とも落ちると残る。ただしペンが近づくと `cancel_all` で消えるので、描き始めれば直る。**直す（期限を付ける）** |
+| 3 | 本当 | 指のタッチ注入にはやり直しがなく、断られたときのログもホストの起動中に1回だけ。**直す** |
+| 4 | ありうる（未確認） | 前面のアプリが応答しないときだけ。`AttachThreadInput` の前に `IsHungAppWindow` を見るのは安いので、**ついでに直す** |
+| 5 | 仕様どおり | 切断後のマウスの移動で描く前の位置へ戻るのは、1.5 の狙いどおり。直さない |
+| 6 | 本当だが軽い | 増えるのは移したアプリ1つにつき1件。PID の再利用で別アプリのダイアログを動かすには、そのアプリの持ち主のウィンドウが iPad の画面にある必要がある。低 |
+| 7 | 本当だが軽い | 固まるのは window-move のスレッドだけで、iPad 側は「返事がない」と出す。通信ループは止まらない。低 |
+| 8 | 本当だが起きにくい | フックの中でスレッドを作るのは、ペンのあとマウスを戻すときに1回だけ。スレッドの優先度は最高。300ms を超えるおそれは小さい。低 |
+| 9 | 本当だが軽い | 漏れるのは落ちた合図の分だけで、同じ ID の指が置かれると `Began` で消える。低 |
+| 10 | 本当だが無害 | 2回送りは同じ送信で続けて出るので、入れ替わるのはネットワークが順番を変えたときだけ。もう一度実行しても、同じ一覧の再送か前面に出し直すだけ。直さない |
+| 11 | 本当だが無害 | タイマーは空のキューに対して何もしない。測定の状態は `ETERNAL4CSP_MEASURE=1` のときだけ。低 |
+| 12 | 本当 | `relay_pencil_action` と `cursor_return::walk` は、そのたびに info で出す。iPad の送信の能力の判定（`kind >= 4` をキーボードの能力で見る）は、今のホストでは表に出ない。テストは 1 の再現テストを足す。低 |
+
+## 修正（2026-12-20、未コミット）
+- 1：`gesture()` が見た時刻（`last_look`）を覚え、次の起床をそこから1フレーム後にする。再現テスト `each_tick_moves_the_next_wake_up_ahead`（直す前は失敗）。
+- 2：指の知らせが 10 秒（`SILENT_LIMIT`）ない組を、離したものとして終える。iPad は止まった指の位置を送らないので、指ごとの期限にはしない（止めたまま押さえた本物の指を消してしまう）。テスト `a_round_whose_lift_was_lost_ends_after_a_long_silence`。
+- 3：タッチの注入を `ERROR_NOT_READY` のあいだ少しやり直し、それでも断られたらタッチデバイスを壊して（Windows が押さえている接点がすべて終わる）その組を捨てる。デバイスは次に指が置かれたときに作り直す。ログは 1・10・100 回目に出す。
+- 4：前面のウィンドウか対象のウィンドウが応答しないときは、前面にする操作をしない。
+- 12：ペンの操作とマウスを戻すたびのログを debug に下げた。
+- 2 回目のレビュー（agy-neon）の指摘4件も直した：手のひらなど組に入っていない指の知らせでは期限を延ばさない／10 秒の期限を `due()` に入れない（ペンの 50ms の更新を止めてしまうため。期限は指の知らせと組の起床のときに見る）／タッチデバイスを作れなかったときも、指が置かれたときにやり直す／指が Windows に届く前に離れたときの空回り。確認のレビューで出た1件（デバイスがないときは組を捨てる）も直した。直す途中で、新しい組の最初の指が前の組の古い時刻で消される不具合をテストで見つけて直した。
