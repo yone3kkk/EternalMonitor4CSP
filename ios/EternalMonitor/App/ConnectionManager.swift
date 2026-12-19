@@ -491,7 +491,6 @@ final class ConnectionManager: ObservableObject {
     var sessionHasPencilActions: Bool {
         sessionWantsInput && (hostInfo?.hostCaps ?? 0) & HelloAck.hostCapPencilActions != 0
     }
-    }
 
     func sendInputs(_ events: [WireInputEvent]) {
         guard sessionWantsInput else { return }
