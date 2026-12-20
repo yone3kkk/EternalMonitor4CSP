@@ -43,7 +43,8 @@
 | 過去の設計判断 | `docs/decisions.md` の「Fork decisions」節 |
 
 定型作業は手で打たず `fork/scripts/` のスクリプトを使う（使い方は各ファイルの冒頭。成功時は要約だけ出し、詳細は `fork/out/logs/` に残る）：
-- `get-ipa.ps1`：.ipa のビルドと取得（`-Ref <ブランチ>`、`-Latest`、`-RunId <id>`）
+- `get-ipa.ps1`：.ipa のビルドと取得（`-Ref <ブランチ>`、`-Latest`、`-RunId <id>`、`-Publish` で AltStore のソースにも公開）
+- `update.ps1`：本家の更新を最後まで通す（取り込み → 点検とリリースビルド → 秘密情報チェック → push → iPad 側が変わったときだけ .ipa を AltStore のソースへ公開）。fork のホストの「Update now」からも走る。衝突や失敗で止まったときだけ Claude Code を呼ぶ。手で流すときはホストを終了してから。`-NoPush`、`-NoIpa`、`-Ref <タグ>`
 - `sync-upstream.ps1`：本家の取り込み（`-DryRun` で変更点だけ確認。push はしない）
 - `check-workflows.ps1`：本家のワークフローが fork で止まっているかの点検（`-Fix` で無効化）
 - `check-secrets.ps1`：push 前の秘密情報チェック（5.2。push の前に必ず実行。`-All` で自分の全 commit）

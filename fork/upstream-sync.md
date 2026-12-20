@@ -10,7 +10,11 @@ remote は `origin`（fork）と `upstream`（本家、fetch 専用。push URL �
 - `main`：本家の `main` ＋ fork 専用のコミット（CLAUDE.md、`fork/`、fork 用ワークフロー）だけ。機能のコードは入れない。.ipa ワークフローの手動実行ボタンが出る既定ブランチなので、履歴は書き換えない。
 - 作業ブランチ（例：`feature/palm-rejection`）：`main` から切る（.ipa ワークフローを含めるため）。機能のコミットをここに積み、`main` の上に rebase し続ける。
 
-ふだんは下の手順を `pwsh fork/scripts/sync-upstream.ps1` で実行する（衝突したら止まり、push はしない）。手順の中身は次のとおり。
+ふだんは `pwsh fork/scripts/update.ps1` で最後まで通す（取り込み、点検とリリースビルド、秘密情報チェック、push、iPad 側が変わったときだけ .ipa）。衝突や失敗があればそこで止まるので、そのときだけ Claude Code に任せる。ホストは終了してから実行する（ビルドが exe を置き換えるため。テストが起動するホストは共有の仮想ディスプレイを消すため）。
+
+fork のホスト（リリースビルド）の「Update now」を押すと、`update.ps1` が別の窓で走り、ホストは終了する。終わるとホストが起動し直す（`host/src/fork_update.rs`）。Setup は Program Files に入れた本家のコピーしか置き換えないので、本家のダウンロードページから Setup を入れても fork は新しくならない。iPad アプリは AltStore のソース（`https://github.com/yone3kkk/EternalMonitor4CSP/releases/download/altstore/source.json`）に公開されるので、AltStore の中で更新する。
+
+取り込みだけなら `pwsh fork/scripts/sync-upstream.ps1`（衝突したら止まり、push はしない）。手順の中身は次のとおり。
 
 ```bash
 git fetch upstream

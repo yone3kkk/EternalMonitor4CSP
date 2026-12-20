@@ -580,3 +580,12 @@ Rejected: すべてのアプリのダイアログを自動で移す（家で PC 
 - 失敗の表示：シートの一番上に、失敗したときだけ理由を出す（画面がない／出せなかった／返事がない）。
 
 Rejected: 本家へ issue だけ出して fork では待つ（スタートメニューから開き直せば届くため、本家には急がない要望になる。fork では回数が多く、その手間が重い）。iPad から PC のスタートメニューを開く（ウィンドウは前回の位置に出るので、結局移す手間が残る）。1.7 の「PC のウィンドウ」の一覧の一番上に固定で置く（オーナーが歯車のシートを選んだ。設定は歯車という思い込みに合う）。
+
+### 2026-12-20 本家の更新は、ホストの「Update now」から fork の update.ps1 を走らせて取り込み、iPad アプリは AltStore のソースで配る（最終フェーズの前）
+- 困りごと：本家が新しい版を出すたびに、Claude Code と会話して取り込み、ビルドし、.ipa を iPad へ送るのが手間。fork のホストで「Update now」を押しても、本家のダウンロードページが開くだけだった（Setup が置き換えるのは Program Files に入れた本家のコピーだけ。`updates.rs` の `installs_in_place`）。
+- ホスト：fork のリリースビルド（`<repo>/target/release/`）で、そのリポジトリに `fork/scripts/update.ps1` があれば、「Update now」はこのスクリプトを別の窓で起動し、ホストは終了する（`host/src/fork_update.rs`、fork 専用）。スクリプトはホストの終了を待ち、案内された版のタグ（`v0.3.8` など。本家の版は本家の main にまだ入っていないことがある）を取り込み、点検とリリースビルドのあと、成功しても失敗してもホストを起動し直す（失敗しても前の exe が残る）。衝突や失敗は窓に理由を残して止まり、そのときだけ Claude Code を呼ぶ。デバッグビルドとテストでは本家の動きのまま（本家の GUI テストが文言を確かめるため）。
+- iPad：fork の .ipa はビルド設定 `ETERNAL_DISTRIBUTION=Sideload` で作り、本家の TestFlight の案内（接続画面の帯、設定の「更新」の節、バージョン違いのときの「Open TestFlight」）を出さない（`Distribution.sideload`）。押すと本家のアプリが入り、紛らわしいため（オーナーと決定）。
+- iPad の配り方：`update.ps1` は、本家が `ios/` か `proto/` を変えたときだけ .ipa を作り、GitHub の Release（`ipa-<ビルド番号>`）に置き、固定の Release `altstore` の `source.json`（AltStore のソース）をその版に向ける。AltStore に一度このソースを登録すれば、AltStore の中で「更新」を押すだけで入る。ビルド番号は Actions の実行番号から作るので、毎回上がる。ソースとアプリの説明には、非公式の fork で本家の Sideband Studio とは関係ないことを書く（CLAUDE.md 5.1）。.ipa の横に LICENSE も置く。
+- push まで自動で行う（オーナーと決定）。push の前に必ず `check-secrets.ps1` を通す。
+
+Rejected: 本家のインストーラーで更新する（fork が上書きされず、本家のコピーだけが新しくなる）。iPad は今のまま .ipa を手で送る（毎回 .ipa を送って AltStore の「＋」から入れるのが手間。オーナーが AltStore のソースを選んだ）。TestFlight の案内を fork でも残す（押すと本家のアプリが入る）。
