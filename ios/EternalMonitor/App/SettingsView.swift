@@ -267,7 +267,10 @@ struct SettingsView: View {
                     }
                     .listRowBackground(Theme.surfaceRaised)
 
-                    UpdateSettingsSection()
+                    // A sideloaded build updates where it was installed from.
+                    if Distribution.current != .sideload {
+                        UpdateSettingsSection()
+                    }
 
                     Section {
                         HStack(spacing: 14) {

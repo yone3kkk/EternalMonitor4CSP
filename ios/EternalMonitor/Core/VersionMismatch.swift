@@ -22,6 +22,8 @@ enum VersionMismatch: Equatable {
         switch self {
         case .iPadOlder where distribution == .appStore:
             return "This iPad app is older than EternalMonitor on your PC, so they can't connect. Update the iPad app: open the App Store and tap Update."
+        case .iPadOlder where distribution == .sideload:
+            return "This iPad app is older than EternalMonitor on your PC, so they can't connect. Update the iPad app where you installed it from, such as AltStore."
         case .iPadOlder:
             return "This iPad app is older than EternalMonitor on your PC, so they can't connect. Update the iPad app: open TestFlight and tap Update."
         case .pcOlder:

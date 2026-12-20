@@ -244,7 +244,7 @@ struct VersionMismatchAction: View {
                 Button { UIApplication.shared.open(Distribution.appStoreURL) } label: { Text(verbatim: "Open App Store") }
                     .buttonStyle(PillButtonStyle(foreground: Theme.onAccent, fill: Theme.accent))
                     .accessibilityIdentifier("mismatch.openAppStore")
-            } else {
+            } else if Distribution.current == .testFlight {
                 Button { TestFlightLink.open() } label: { Text(verbatim: "Open TestFlight") }
                     .buttonStyle(PillButtonStyle(foreground: Theme.onAccent, fill: Theme.accent))
                     .accessibilityIdentifier("mismatch.openTestFlight")
