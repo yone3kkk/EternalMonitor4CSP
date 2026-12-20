@@ -17,6 +17,13 @@ on:
           - macos-15
           - macos-15-intel
           - macos-26
+      publish:
+        # Puts the .ipa on a GitHub release and points the AltStore source
+        # (the "altstore" release's source.json) at it, so AltStore offers it
+        # as an update. fork/scripts/update.ps1 asks for this.
+        description: Publish to the AltStore source
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,6 +37,9 @@ jobs:
     name: Build unsigned IPA
     runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 45
+    outputs:
+      build: ${{ steps.package.outputs.build }}
+      version: ${{ steps.package.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode
@@ -53,6 +63,7 @@ jobs:
       - name: Archive without signing
         # Mirrors scripts/testflight-local.sh --dry-run. No secrets reach this
         # job, so the diagnostics endpoint and ingest key stay empty.
+        # Sideload: the app never sends anyone to upstream's TestFlight.
         run: |
           xcodebuild -version
           BUILD=$((1000 + GITHUB_RUN_NUMBER))
@@ -62,7 +73,7 @@ jobs:
             -configuration Release -destination 'generic/platform=iOS' \
             -archivePath build/ipa/EternalMonitor.xcarchive \
             -derivedDataPath build/ipa/DerivedData \
-            "CURRENT_PROJECT_VERSION=$BUILD" "ETERNAL_DISTRIBUTION=TestFlight" \
+            "CURRENT_PROJECT_VERSION=$BUILD" "ETERNAL_DISTRIBUTION=Sideload" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
             archive > build-archive.log 2>&1 || {
               # The compiler's errors come long before the tail, which only
@@ -73,6 +84,7 @@ jobs:
             }
           tail -5 build-archive.log
       - name: Package the IPA
+        id: package
         run: |
           APP=build/ipa/EternalMonitor.xcarchive/Products/Applications/EternalMonitor.app
           test -d "$APP"
@@ -89,6 +101,8 @@ jobs:
             echo "- commit: ${GITHUB_SHA::7}"
             echo "- sha256: \`$SHA\`"
           } >> "$GITHUB_STEP_SUMMARY"
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: EternalMonitor4CSP-unsigned-${{ env.BUILD }}
@@ -96,3 +110,71 @@ jobs:
             build/ipa/out/EternalMonitor4CSP-unsigned.ipa
             build/ipa/out/LICENSE
           retention-days: 14
+
+  publish:
+    name: Publish to the AltStore source
+    needs: build
+    if: ${{ inputs.publish }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD: ${{ needs.build.outputs.build }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: EternalMonitor4CSP-unsigned-${{ needs.build.outputs.build }}
+          path: out
+      - name: Release the IPA
+        run: |
+          TAG="ipa-$BUILD"
+          gh release create "$TAG" out/EternalMonitor4CSP-unsigned.ipa out/LICENSE \
+            --target "$GITHUB_SHA" --title "iPad app $VERSION ($BUILD)" \
+            --notes "Unsigned build of the EternalMonitor4CSP iPad app (an unofficial fork of EternalMonitor by Sideband Studio, MIT). Install it through AltStore. Commit ${GITHUB_SHA::7}." \
+            --latest=false
+      - name: Point the AltStore source at it
+        # One fixed release holds source.json, so the source's address never
+        # changes. AltStore offers an update when buildVersion goes up.
+        run: |
+          BASE="https://github.com/$GH_REPO/releases/download"
+          SIZE=$(stat -c %s out/EternalMonitor4CSP-unsigned.ipa)
+          jq -n \
+            --arg repo "$GH_REPO" \
+            --arg source "$BASE/altstore/source.json" \
+            --arg url "$BASE/ipa-$BUILD/EternalMonitor4CSP-unsigned.ipa" \
+            --arg icon "https://raw.githubusercontent.com/$GH_REPO/$GITHUB_SHA/ios/EternalMonitor/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png" \
+            --arg version "$VERSION" --arg build "$BUILD" \
+            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --argjson size "$SIZE" '
+            {
+              name: "EternalMonitor4CSP (unofficial fork)",
+              identifier: ("io.github." + ($repo | ascii_downcase | gsub("/"; "."))),
+              sourceURL: $source,
+              apps: [{
+                name: "EternalMonitor4CSP",
+                bundleIdentifier: "com.eternal.monitor",
+                developerName: "EternalMonitor4CSP (fork of Sideband Studio'"'"'s EternalMonitor)",
+                subtitle: "Unofficial fork of EternalMonitor",
+                localizedDescription: "An unofficial fork of EternalMonitor (MIT, Sideband Studio) with palm rejection and finger gestures. Not made or supported by Sideband Studio.",
+                iconURL: $icon,
+                version: $version, versionDate: $date, downloadURL: $url, size: $size,
+                versions: [{
+                  version: $version, buildVersion: $build, date: $date,
+                  downloadURL: $url, size: $size, minOSVersion: "17.0"
+                }],
+                appPermissions: { entitlements: [], privacy: {} }
+              }],
+              news: []
+            }' > source.json
+          gh release view altstore >/dev/null 2>&1 || gh release create altstore \
+            --title "AltStore source" --latest=false \
+            --notes "In AltStore, add this source: $BASE/altstore/source.json"
+          gh release upload altstore source.json --clobber
+          {
+            echo "### AltStore source"
+            echo "- $BASE/altstore/source.json now offers $VERSION ($BUILD)"
+          } >> "$GITHUB_STEP_SUMMARY"

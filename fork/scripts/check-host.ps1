@@ -127,3 +127,5 @@ if ($failures.Count -gt 0) {
     Fail ($failures -join "`n`n")
 }
 Write-Summary $summary
+# cargo's exit code (101 for a known failure) must not leak out as ours.
+exit 0

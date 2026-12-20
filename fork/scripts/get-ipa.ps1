@@ -7,6 +7,8 @@
   When GitHub never assigns a runner ("not acquired": the job ends without
   running a step), it starts the build again on the next image in -Runners,
   up to -Attempts builds in all.
+  -Publish also puts the build on the AltStore source (a GitHub release),
+  where AltStore on the iPad offers it as an update.
   -Latest skips building and downloads the newest successful build of -Ref.
   -RunId waits for and downloads a specific run (no retry).
   Exit code 1 on a failed or timed-out build; the run is left as it is.
@@ -19,6 +21,8 @@
 param(
     [string]$Ref = 'main',
     [switch]$Latest,
+    # Also publish the build to the AltStore source (a GitHub release).
+    [switch]$Publish,
     [long]$RunId = 0,
     [string[]]$Runners = @('macos-15', 'macos-15-intel', 'macos-26'),
     # A run with no runner costs nothing but ~15 minutes, so retry long enough
@@ -41,7 +45,7 @@ function Get-Runs([string]$Status) {
 
 function Start-Build([string]$Runner) {
     $since = (Get-Date).ToUniversalTime().AddSeconds(-5)
-    Invoke-Checked 'gh' @('workflow', 'run', $Workflow, '--ref', $Ref, '-R', $Repo, '-f', "runner=$Runner") | Out-Null
+    Invoke-Checked 'gh' @('workflow', 'run', $Workflow, '--ref', $Ref, '-R', $Repo, '-f', "runner=$Runner", '-f', "publish=$(if ($Publish) { 'true' } else { 'false' })") | Out-Null
     for ($i = 0; $i -lt 20; $i++) {
         Start-Sleep -Seconds 3
         $new = Get-Runs '' | Where-Object { ([datetime]$_.createdAt).ToUniversalTime() -ge $since } | Select-Object -Last 1
@@ -80,7 +84,8 @@ if ($RunId -ne 0 -or $Latest) {
     }
     $v = Wait-Run $RunId
 } else {
-    $pending = Get-Runs '' | Where-Object { $_.status -ne 'completed' } | Select-Object -First 1
+    # A build already running may not publish, so -Publish always starts one.
+    $pending = if ($Publish) { $null } else { Get-Runs '' | Where-Object { $_.status -ne 'completed' } | Select-Object -First 1 }
     for ($n = 1; $n -le $Attempts; $n++) {
         if ($n -eq 1 -and $pending) {
             $RunId = $pending.databaseId

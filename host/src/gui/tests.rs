@@ -970,13 +970,20 @@ fn the_resolution_match_says_when_a_change_applies() {
 
 #[test]
 fn the_update_popup_says_what_update_now_does_from_here() {
-    use super::update_banner::popup_hint;
-    assert_eq!(
-        popup_hint(true),
-        "Windows will ask for permission, then EternalMonitor restarts."
-    );
+    use super::update_banner::popup_hint_for;
+    for fork in [false, true] {
+        assert_eq!(
+            popup_hint_for(true, fork),
+            "Windows will ask for permission, then EternalMonitor restarts."
+        );
+    }
     // A copy Setup would not replace only opens the website.
-    assert_eq!(popup_hint(false), "Update now opens the download page.");
+    assert_eq!(
+        popup_hint_for(false, false),
+        "Update now opens the download page."
+    );
+    // Fork: a cargo build of the fork runs its update script instead.
+    assert!(popup_hint_for(false, true).contains("rebuilds it"));
 }
 
 /// The popup never covers a picture the iPad is showing, or another dialog.

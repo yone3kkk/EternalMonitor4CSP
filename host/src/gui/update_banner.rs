@@ -14,9 +14,20 @@ use crate::handoff::Handoff;
 use crate::i18n::{tr, trf};
 use crate::updates::{CheckStatus, Notice, OlderSide, IPAD_OUT_OF_DATE, WEBSITE_DOWNLOAD};
 
+/// What Update now does for a fork build (see `fork_update`).
+const FORK_UPDATE_HINT: &str =
+    "Update now quits EternalMonitor, brings the update into the fork and rebuilds it, then opens it again.";
+
 /// The popup's last line: what Update now does from here.
 pub(super) fn popup_hint(installs_in_place: bool) -> &'static str {
-    if installs_in_place {
+    popup_hint_for(installs_in_place, crate::fork_update::script().is_some())
+}
+
+/// [`popup_hint`] for a copy with or without the fork's update script.
+pub(super) fn popup_hint_for(installs_in_place: bool, fork: bool) -> &'static str {
+    if !installs_in_place && fork {
+        FORK_UPDATE_HINT
+    } else if installs_in_place {
         "Windows will ask for permission, then EternalMonitor restarts."
     } else {
         "Update now opens the download page."
@@ -118,6 +129,8 @@ impl AnalyzerApp {
                 &format!("EternalMonitor {version} is available"),
                 if self.updates.installs_in_place() {
                     "Windows will ask for permission, then EternalMonitor restarts. Update the iPad app too."
+                } else if crate::fork_update::script().is_some() {
+                    FORK_UPDATE_HINT
                 } else {
                     "Update now opens the download page. Install the new version, then open EternalMonitor again. Update the iPad app too."
                 },
@@ -405,6 +418,19 @@ impl AnalyzerApp {
         }
         match action {
             Action::UpdateNow if !self.updates.installs_in_place() => {
+                if let Some(script) = crate::fork_update::script() {
+                    let version = self.updates.available_version();
+                    match crate::fork_update::start(script, version.as_deref()) {
+                        Ok(()) => {
+                            tracing::info!(?version, "Update now clicked; the fork's update script runs once this copy quits");
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            return;
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "Could not start the fork's update script; opening the download page")
+                        }
+                    }
+                }
                 tracing::info!(
                     version = ?self.updates.available_version(),
                     "Update now clicked; opening the download page for a copy Setup does not replace"
