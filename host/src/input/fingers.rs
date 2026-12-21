@@ -302,7 +302,7 @@ impl FingerMachine {
     }
 
     pub fn finger(&mut self, event: FingerEvent, now: Instant) -> Vec<FingerOutput> {
-        let mut out = self.end_silent_round(now);
+        let mut out = self.end_silent_round(now).unwrap_or_default();
         if self.stage == Stage::Idle {
             // A round that may start now is silent from here, not since the
             // last one's news.
@@ -319,14 +319,15 @@ impl FingerMachine {
         out
     }
 
-    /// Ends a round whose fingers have been silent past [`SILENT_LIMIT`].
-    fn end_silent_round(&mut self, now: Instant) -> Vec<FingerOutput> {
+    /// Ends a round whose fingers have been silent past [`SILENT_LIMIT`];
+    /// `None` when there is none to end.
+    fn end_silent_round(&mut self, now: Instant) -> Option<Vec<FingerOutput>> {
         if self.stage == Stage::Idle || self.last_news.is_none_or(|news| now < news + SILENT_LIMIT)
         {
-            return Vec::new();
+            return None;
         }
         tracing::info!("No finger news for a while: ending the round as if lifted");
-        self.cancel_all(now)
+        Some(self.cancel_all(now))
     }
 
     fn finger_event(&mut self, event: FingerEvent, now: Instant) -> Vec<FingerOutput> {
@@ -533,12 +534,8 @@ impl FingerMachine {
         // Checked on the gesture's own wake-ups and at the next finger, not
         // by a wake-up of its own: one 10 s away would hold off the pen's
         // refresh ticks, which wait while any input is due.
-        if self.stage != Stage::Idle
-            && self
-                .last_news
-                .is_some_and(|news| now >= news + SILENT_LIMIT)
-        {
-            return self.end_silent_round(now);
+        if let Some(out) = self.end_silent_round(now) {
+            return out;
         }
         let mut out = Vec::new();
         if self.stage == Stage::Pending {

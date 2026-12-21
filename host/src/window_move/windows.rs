@@ -168,7 +168,7 @@ impl Desktop for WindowsDesktop {
         if !unsafe { IsWindowVisible(window) }.as_bool() {
             let _ = unsafe { ShowWindow(window, SW_SHOW) };
         }
-        crate::input::windows_inject::activate_app_window(info.handle);
+        crate::input::window_focus::activate_app_window(info.handle);
         if unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) } == target {
             WindowMoveStatus::Moved
         } else if elevated(Some(pid)) != Some(false) && elevated(None) == Some(false) {

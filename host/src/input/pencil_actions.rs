@@ -85,6 +85,11 @@ impl Key {
         }
     }
 
+    /// Ctrl+Z and Ctrl+Y; their scan codes are the same on US and JIS
+    /// keyboards.
+    pub const UNDO: Self = Self::ctrl(0x2C);
+    pub const REDO: Self = Self::ctrl(0x15);
+
     const fn ctrl(scan: u16) -> Self {
         Self {
             ctrl: true,
@@ -200,8 +205,8 @@ impl PencilSettings {
     /// The key a single press action sends, or none for nothing to send.
     fn press(&self, gesture: Gesture, action: PencilAction) -> Option<Key> {
         match action {
-            PencilAction::Undo => Some(Key::ctrl(0x2C)),
-            PencilAction::Redo => Some(Key::ctrl(0x15)),
+            PencilAction::Undo => Some(Key::UNDO),
+            PencilAction::Redo => Some(Key::REDO),
             PencilAction::Deselect => Some(Key::ctrl(0x20)),
             PencilAction::HidePalettes => Some(Key::plain(0x0F, false)),
             PencilAction::QuickAccess => Key::parse(&self.quick_access_key),
