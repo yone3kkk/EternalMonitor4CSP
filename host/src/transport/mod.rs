@@ -1192,17 +1192,10 @@ async fn act(
         shared.transport_beat.mark(Phase::Input);
         if event.kind == crate::input::KIND_WINDOW {
             // Fork: not input for Windows; a late one is still wanted.
-            if event.input_ver == 1 && event.phase == crate::input::PHASE_BEGAN {
-                state.windows.request(
-                    crate::window_move::Request {
-                        session_id,
-                        event_id: event.event_id,
-                        action: event.keycode,
-                        list_id: event.x_norm,
-                        index: event.y_norm,
-                    },
-                    *shared.capture_geometry.lock(),
-                );
+            if let Some(request) = crate::window_move::Request::from_input(session_id, &event) {
+                state
+                    .windows
+                    .request(request, *shared.capture_geometry.lock());
             }
         } else if let Some(geometry) = *shared.capture_geometry.lock() {
             state

@@ -540,14 +540,12 @@ fn follow_one(window: HWND) -> bool {
     unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
     let shape = shape_of(window, title_of(window).is_some());
     let on = |w: HWND| unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) } == target;
-    let followed = super::is_followed(pid, || process_started(pid));
-    let owner_here = on(root);
-    if !super::follows(&shape, followed, false, owner_here) {
-        return false;
-    }
-    // Iconic or maximized dialogs are left alone: neither opens that way.
-    if on(window) || unsafe { IsIconic(window).as_bool() || IsZoomed(window).as_bool() } {
-        return true;
+    let followed = super::FOLLOWED.is_followed(pid, || process_started(pid));
+    let iconic_or_zoomed = unsafe { IsIconic(window).as_bool() || IsZoomed(window).as_bool() };
+    match super::follows(&shape, followed, on(root), on(window), iconic_or_zoomed) {
+        super::Follow::Ignore => return false,
+        super::Follow::Watch => return true,
+        super::Follow::Move => {}
     }
     // A hung dialog would hold this thread, and with it every other
     // dialog's move, until it answers; a recheck may find it awake.

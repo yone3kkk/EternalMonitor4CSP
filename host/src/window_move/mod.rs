@@ -20,11 +20,11 @@
 //! the PC keeps their dialogs where they put them.
 
 use eternal_wire::v2::control::{
-    window_list_messages, WindowListMessage, WindowMoveStatus, WINDOW_ACTION_LIST,
+    window_list_messages, InputEvent, WindowListMessage, WindowMoveStatus, WINDOW_ACTION_LIST,
     WINDOW_ACTION_MOVE, WINDOW_ACTION_OPEN_HOST,
 };
 
-use crate::input::CaptureGeometry;
+use crate::input::{CaptureGeometry, KIND_WINDOW, PHASE_BEGAN};
 
 /// One window as the desktop sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,52 +85,81 @@ pub fn worth_listing(flags: u8) -> bool {
     flags & (WINDOW_DIALOG | WINDOW_ON_SCREEN) != WINDOW_DIALOG | WINDOW_ON_SCREEN
 }
 
-/// Whether a window that just appeared should move onto the iPad's screen:
-/// a dialog of an app the iPad moved, opened off that screen while its
-/// owner is on it.
-pub fn follows(shape: &Shape, followed: bool, on_screen: bool, owner_on_screen: bool) -> bool {
-    followed && shape.owned && shape.substantial() && !on_screen && owner_on_screen
+/// What to do with a window that just appeared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Follow {
+    Ignore,
+    /// Left where it is for now, but looked at again: its app may still move
+    /// it off the iPad's screen.
+    Watch,
+    Move,
 }
 
-/// Followed processes by id, with when each started: Windows hands an
-/// exited process' id to a new one, which must not inherit the following.
-static FOLLOWED: std::sync::Mutex<std::collections::BTreeMap<u32, u64>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
-
-/// The process' dialogs follow it onto the iPad's screen from now on. Kept
-/// while it runs, through reconnects and restarts: [`follows`] still asks
-/// that the owner be on the iPad's screen. `started` is when the process
-/// started ([`Desktop::process_started`]); without it nothing is followed.
-pub fn follow(pid: u32, started: Option<u64>) {
-    if let Some(started) = started {
-        FOLLOWED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(pid, started);
+/// Only a dialog of an app the iPad moved, with its owner on the iPad's
+/// screen, follows. One already there stays, and so does an iconic or
+/// maximized one: dialogs do not open that way.
+pub fn follows(
+    shape: &Shape,
+    followed: bool,
+    owner_on_screen: bool,
+    on_screen: bool,
+    iconic_or_zoomed: bool,
+) -> Follow {
+    if !(followed && shape.owned && shape.substantial() && owner_on_screen) {
+        Follow::Ignore
+    } else if on_screen || iconic_or_zoomed {
+        Follow::Watch
+    } else {
+        Follow::Move
     }
 }
 
-/// Whether `pid` is a followed process. `started` is read only for one:
-/// an exited process, or another one that got its id, is forgotten.
-pub fn is_followed(pid: u32, started: impl FnOnce() -> Option<u64>) -> bool {
-    let mut followed = FOLLOWED.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(&since) = followed.get(&pid) else {
-        return false;
-    };
-    if started() == Some(since) {
-        return true;
-    }
-    followed.remove(&pid);
-    false
-}
+/// Processes whose dialogs follow them, by id, with when each started:
+/// Windows hands an exited process' id to a new one, which must not inherit
+/// the following.
+#[derive(Debug, Default)]
+pub struct Followed(std::sync::Mutex<std::collections::BTreeMap<u32, u64>>);
 
-/// Forgets every followed process that has exited, so hours of moving apps
-/// that later quit keep nothing.
-pub fn forget_exited(mut started: impl FnMut(u32) -> Option<u64>) {
-    FOLLOWED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|&pid, &mut since| started(pid) == Some(since));
+/// The ones the running host follows: kept through reconnects and pipeline
+/// restarts, which make a new [`Worker`].
+static FOLLOWED: std::sync::LazyLock<std::sync::Arc<Followed>> =
+    std::sync::LazyLock::new(Default::default);
+
+impl Followed {
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<u32, u64>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The process' dialogs follow it onto the iPad's screen from now on,
+    /// while it runs: [`follows`] still asks that the owner be on the iPad's
+    /// screen. `started` is when the process started
+    /// ([`Desktop::process_started`]); without it nothing is followed.
+    pub fn follow(&self, pid: u32, started: Option<u64>) {
+        if let Some(started) = started {
+            self.lock().insert(pid, started);
+        }
+    }
+
+    /// Whether `pid` is a followed process. `started` is read only for one:
+    /// an exited process, or another one that got its id, is forgotten.
+    pub fn is_followed(&self, pid: u32, started: impl FnOnce() -> Option<u64>) -> bool {
+        let mut followed = self.lock();
+        let Some(&since) = followed.get(&pid) else {
+            return false;
+        };
+        if started() == Some(since) {
+            return true;
+        }
+        followed.remove(&pid);
+        false
+    }
+
+    /// Forgets every followed process that has exited, so hours of moving
+    /// apps that later quit keep nothing.
+    pub fn forget_exited(&self, mut started: impl FnMut(u32) -> Option<u64>) {
+        self.lock()
+            .retain(|&pid, &mut since| started(pid) == Some(since));
+    }
 }
 
 /// What the broker needs from the desktop.
@@ -158,17 +187,35 @@ pub struct Request {
     pub index: u16,
 }
 
+impl Request {
+    /// Reads input kind 9 (see `HOSTCAP_WINDOWS` for its layout); `None` for
+    /// one the protocol does not allow.
+    pub fn from_input(session_id: u32, event: &InputEvent) -> Option<Self> {
+        (event.kind == KIND_WINDOW && event.input_ver == 1 && event.phase == PHASE_BEGAN).then_some(
+            Self {
+                session_id,
+                event_id: event.event_id,
+                action: event.keycode,
+                list_id: event.x_norm,
+                index: event.y_norm,
+            },
+        )
+    }
+}
+
 pub struct Broker<D> {
     desktop: D,
+    followed: std::sync::Arc<Followed>,
     session_id: Option<u32>,
     last_event: Option<u32>,
     list: Option<(u16, Vec<WindowInfo>)>,
 }
 
 impl<D: Desktop> Broker<D> {
-    pub fn new(desktop: D) -> Self {
+    pub fn new(desktop: D, followed: std::sync::Arc<Followed>) -> Self {
         Self {
             desktop,
+            followed,
             session_id: None,
             last_event: None,
             list: None,
@@ -202,7 +249,8 @@ impl<D: Desktop> Broker<D> {
                     .is_none_or(|(id, _)| *id != request.list_id)
                 {
                     let desktop = &mut self.desktop;
-                    forget_exited(|pid| desktop.process_started(pid));
+                    self.followed
+                        .forget_exited(|pid| desktop.process_started(pid));
                 }
                 let windows = match &self.list {
                     Some((id, windows)) if *id == request.list_id => windows,
@@ -233,7 +281,7 @@ impl<D: Desktop> Broker<D> {
                 };
                 if let (Some(window), WindowMoveStatus::Moved) = (window, status) {
                     let started = self.desktop.process_started(window.pid);
-                    follow(window.pid, started);
+                    self.followed.follow(window.pid, started);
                 }
                 tracing::info!(?status, "Moved a window to the iPad's screen as asked");
                 vec![WindowListMessage::Moved {
@@ -293,7 +341,7 @@ impl Worker {
         let spawned = std::thread::Builder::new()
             .name("window-move".into())
             .spawn(move || {
-                let mut broker = Broker::new(desktop);
+                let mut broker = Broker::new(desktop, FOLLOWED.clone());
                 for (request, screen) in incoming {
                     let messages = broker.handle(request, screen);
                     if !messages.is_empty() && answers.send((request.session_id, messages)).is_err()
@@ -441,7 +489,7 @@ mod tests {
             windows: vec![window(1, "a"), window(2, "b")],
             ..Default::default()
         };
-        let mut broker = Broker::new(&mut desktop);
+        let mut broker = Broker::new(&mut desktop, Default::default());
         let first = broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), Some(SCREEN));
         assert_eq!(titles(&first), ["a", "b"]);
         broker.desktop.windows.reverse();
@@ -458,7 +506,7 @@ mod tests {
             windows: vec![window(1, "a"), window(2, "b")],
             ..Default::default()
         };
-        let mut broker = Broker::new(&mut desktop);
+        let mut broker = Broker::new(&mut desktop, Default::default());
         broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), Some(SCREEN));
         broker.desktop.windows.reverse();
         let answer = broker.handle(ask(WINDOW_ACTION_MOVE, 5, 1), Some(SCREEN));
@@ -479,7 +527,7 @@ mod tests {
             windows: vec![window(1, "a")],
             ..Default::default()
         };
-        let mut broker = Broker::new(&mut desktop);
+        let mut broker = Broker::new(&mut desktop, Default::default());
         broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), Some(SCREEN));
         assert_eq!(
             status(broker.handle(ask(WINDOW_ACTION_MOVE, 4, 0), Some(SCREEN))),
@@ -564,62 +612,126 @@ mod tests {
 
     #[test]
     fn only_a_dialog_of_a_moved_app_off_the_ipad_with_its_owner_on_it_follows() {
-        assert!(follows(&dialog(), true, false, true));
+        assert_eq!(follows(&dialog(), true, true, false, false), Follow::Move);
         // At the PC: the iPad never moved this app.
-        assert!(!follows(&dialog(), false, false, true));
-        // Already there.
-        assert!(!follows(&dialog(), true, true, true));
+        assert_eq!(
+            follows(&dialog(), false, true, false, false),
+            Follow::Ignore
+        );
         // The owner went back to the PC's monitor.
-        assert!(!follows(&dialog(), true, false, false));
+        assert_eq!(
+            follows(&dialog(), true, false, false, false),
+            Follow::Ignore
+        );
         let app = Shape {
             owned: false,
             ..dialog()
         };
-        assert!(!follows(&app, true, false, true));
+        assert_eq!(follows(&app, true, true, false, false), Follow::Ignore);
         let helper = Shape {
             width: 1,
             height: 1,
             ..dialog()
         };
-        assert!(!follows(&helper, true, false, true));
+        assert_eq!(follows(&helper, true, true, false, false), Follow::Ignore);
+    }
+
+    #[test]
+    fn a_dialog_already_there_or_not_at_its_own_size_is_only_watched() {
+        // Its app may still move it off the iPad's screen.
+        assert_eq!(follows(&dialog(), true, true, true, false), Follow::Watch);
+        assert_eq!(follows(&dialog(), true, true, false, true), Follow::Watch);
+        // Not one that would follow in the first place.
+        assert_eq!(follows(&dialog(), false, true, true, false), Follow::Ignore);
     }
 
     #[test]
     fn a_moved_window_makes_its_app_followed_and_a_failed_one_does_not() {
         let mut moved = window(1, "a");
-        moved.pid = 4_000_001;
+        moved.pid = 11;
         let mut denied = window(2, "b");
-        denied.pid = 4_000_002;
+        denied.pid = 12;
         let mut desktop = FakeDesktop {
             windows: vec![moved, denied],
             ..Default::default()
         };
-        let mut broker = Broker::new(&mut desktop);
+        let followed = std::sync::Arc::new(Followed::default());
+        let mut broker = Broker::new(&mut desktop, followed.clone());
         broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), Some(SCREEN));
         broker.handle(ask(WINDOW_ACTION_MOVE, 5, 0), Some(SCREEN));
         broker.desktop.answer = Some(WindowMoveStatus::Denied);
         broker.handle(ask(WINDOW_ACTION_MOVE, 5, 1), Some(SCREEN));
-        assert!(is_followed(4_000_001, || Some(1)));
-        assert!(!is_followed(4_000_002, || Some(1)));
+        assert!(followed.is_followed(11, || Some(1)));
+        assert!(!followed.is_followed(12, || Some(1)));
     }
 
     #[test]
     fn an_app_that_quit_or_whose_id_went_to_another_is_no_longer_followed() {
-        follow(4_000_011, Some(7));
-        follow(4_000_012, Some(7));
-        follow(4_000_013, None);
-        assert!(!is_followed(4_000_013, || Some(7)));
+        let followed = std::sync::Arc::new(Followed::default());
+        followed.follow(11, Some(7));
+        followed.follow(12, Some(1));
+        followed.follow(13, None);
+        followed.follow(14, Some(1));
+        assert!(!followed.is_followed(13, || Some(7)));
         // Another process got the id.
-        assert!(!is_followed(4_000_011, || Some(8)));
-        assert!(!is_followed(4_000_011, || Some(7)));
-        // A fresh list forgets those that have exited.
+        assert!(!followed.is_followed(11, || Some(8)));
+        assert!(!followed.is_followed(11, || Some(7)));
+        // A fresh list forgets those that have exited, and only those.
         let mut desktop = FakeDesktop {
-            exited: vec![4_000_012],
+            exited: vec![12],
             ..Default::default()
         };
-        let mut broker = Broker::new(&mut desktop);
+        let mut broker = Broker::new(&mut desktop, followed.clone());
         broker.handle(ask(WINDOW_ACTION_LIST, 9, 0), None);
-        assert!(!is_followed(4_000_012, || Some(7)));
+        assert!(!followed.is_followed(12, || Some(1)));
+        assert!(followed.is_followed(14, || Some(1)));
+    }
+
+    #[test]
+    fn a_request_is_read_from_a_began_event_of_the_known_layout_only() {
+        let event = InputEvent {
+            input_ver: 1,
+            kind: KIND_WINDOW,
+            phase: PHASE_BEGAN,
+            buttons: 0,
+            event_id: 21,
+            x_norm: 5,
+            y_norm: 3,
+            pressure_x1000: 0,
+            scroll_dx: 0,
+            scroll_dy: 0,
+            keycode: WINDOW_ACTION_MOVE,
+            modifiers: 0,
+            client_time_us: 0,
+            tilt_x: 0,
+            tilt_y: 0,
+        };
+        assert_eq!(
+            Request::from_input(8, &event),
+            Some(Request {
+                session_id: 8,
+                event_id: 21,
+                action: WINDOW_ACTION_MOVE,
+                list_id: 5,
+                index: 3,
+            })
+        );
+        for other in [
+            InputEvent {
+                input_ver: 2,
+                ..event
+            },
+            InputEvent {
+                phase: crate::input::PHASE_ENDED,
+                ..event
+            },
+            InputEvent {
+                kind: crate::input::KIND_KEY,
+                ..event
+            },
+        ] {
+            assert_eq!(Request::from_input(8, &other), None, "{other:?}");
+        }
     }
 
     #[test]
@@ -628,7 +740,7 @@ mod tests {
             windows: vec![window(1, "a")],
             ..Default::default()
         };
-        let mut broker = Broker::new(&mut desktop);
+        let mut broker = Broker::new(&mut desktop, Default::default());
         broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), Some(SCREEN));
         let pick = ask(WINDOW_ACTION_MOVE, 5, 0);
         assert_eq!(broker.handle(pick, Some(SCREEN)).len(), 1);
@@ -642,7 +754,7 @@ mod tests {
             windows: vec![window(1, "a")],
             ..Default::default()
         };
-        let mut broker = Broker::new(&mut desktop);
+        let mut broker = Broker::new(&mut desktop, Default::default());
         broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), None);
         assert_eq!(
             broker.handle(ask(WINDOW_ACTION_MOVE, 5, 0), None),
@@ -664,7 +776,7 @@ mod tests {
             answer: Some(WindowMoveStatus::Denied),
             ..Default::default()
         };
-        let mut broker = Broker::new(&mut desktop);
+        let mut broker = Broker::new(&mut desktop, Default::default());
         let list = broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), Some(SCREEN));
         assert!(matches!(&list[0], WindowListMessage::Entry(e) if e.flags == WINDOW_ON_SCREEN));
         assert!(matches!(
@@ -681,7 +793,7 @@ mod tests {
     #[test]
     fn a_zero_id_an_unknown_action_or_an_index_past_a_list_answer_nothing() {
         let mut desktop = FakeDesktop::default();
-        let mut broker = Broker::new(&mut desktop);
+        let mut broker = Broker::new(&mut desktop, Default::default());
         assert!(broker
             .handle(ask(WINDOW_ACTION_LIST, 0, 0), None)
             .is_empty());
@@ -699,7 +811,7 @@ mod tests {
             own: Some(window(9, "EternalMonitor")),
             ..Default::default()
         };
-        let mut broker = Broker::new(&mut desktop);
+        let mut broker = Broker::new(&mut desktop, Default::default());
         broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), Some(SCREEN));
         let answer = broker.handle(ask(WINDOW_ACTION_OPEN_HOST, 700, 0), Some(SCREEN));
         assert_eq!(
@@ -719,13 +831,13 @@ mod tests {
     #[test]
     fn opening_this_app_with_nothing_on_the_ipad_or_no_window_says_why() {
         let mut desktop = FakeDesktop::default();
-        let mut broker = Broker::new(&mut desktop);
+        let mut broker = Broker::new(&mut desktop, Default::default());
         assert_eq!(
             status(broker.handle(ask(WINDOW_ACTION_OPEN_HOST, 700, 0), Some(SCREEN))),
             WindowMoveStatus::Failed
         );
         desktop.own = Some(window(9, "EternalMonitor"));
-        let mut broker = Broker::new(&mut desktop);
+        let mut broker = Broker::new(&mut desktop, Default::default());
         assert_eq!(
             status(broker.handle(ask(WINDOW_ACTION_OPEN_HOST, 701, 0), None)),
             WindowMoveStatus::NoScreen
@@ -737,7 +849,7 @@ mod tests {
     #[test]
     fn an_empty_desktop_still_answers() {
         let mut desktop = FakeDesktop::default();
-        let mut broker = Broker::new(&mut desktop);
+        let mut broker = Broker::new(&mut desktop, Default::default());
         let list = broker.handle(ask(WINDOW_ACTION_LIST, 5, 0), None);
         assert!(matches!(&list[..], [WindowListMessage::Entry(e)] if e.count == 0));
     }
@@ -805,7 +917,7 @@ mod tests {
             own: Some(window(9_999_999, "EternalMonitor")),
             ..Default::default()
         };
-        let mut broker = Broker::new(&mut desktop);
+        let mut broker = Broker::new(&mut desktop, Default::default());
 
         let mut next_handle: isize = 3;
         let mut session_id: u32 = 1;

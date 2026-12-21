@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 
 const SCRIPT: &str = "fork/scripts/update.ps1";
 
+/// What Update now does for a copy with the script.
+pub const HINT: &str =
+    "Update now quits EternalMonitor, brings the update into the fork and rebuilds it, then opens it again.";
+
 /// The update script of the repository `exe` was built in. A release build
 /// sits in `<repo>/target/release/`, or one more folder down for a target
 /// triple. Debug builds and tests (`target/debug/deps`) keep upstream's
@@ -53,9 +57,30 @@ pub fn arguments(script: &Path, version: Option<&str>) -> Vec<OsString> {
     arguments
 }
 
+/// Starts the script for Update now, if this copy has one. True if it runs
+/// and waits for this copy to quit.
+pub fn try_start(version: Option<&str>) -> bool {
+    let Some(script) = script() else {
+        return false;
+    };
+    match start(script, version) {
+        Ok(()) => {
+            tracing::info!(
+                ?version,
+                "Update now clicked; the fork's update script runs once this copy quits"
+            );
+            true
+        }
+        Err(error) => {
+            tracing::warn!(%error, "Could not start the fork's update script; opening the download page");
+            false
+        }
+    }
+}
+
 /// Starts the script in its own console window, which outlives this copy.
 #[cfg(windows)]
-pub fn start(script: &Path, version: Option<&str>) -> std::io::Result<()> {
+fn start(script: &Path, version: Option<&str>) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
     let mut command = std::process::Command::new("pwsh");
@@ -69,7 +94,7 @@ pub fn start(script: &Path, version: Option<&str>) -> std::io::Result<()> {
 }
 
 #[cfg(not(windows))]
-pub fn start(_: &Path, _: Option<&str>) -> std::io::Result<()> {
+fn start(_: &Path, _: Option<&str>) -> std::io::Result<()> {
     Err(std::io::Error::other("the fork updates only on Windows"))
 }
 
