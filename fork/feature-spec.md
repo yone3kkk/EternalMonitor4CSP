@@ -2,6 +2,8 @@
 
 fork 専用の資料。ジェスチャー・入力・プロトコルに触る作業の前に読む。
 
+iPad 側のコードや指の判定に触るときは、後回しにしたリファクタリングが `fork/phases.md` のフェーズ2「リファクタリング（2026-12-22）」にあるので、一緒に直せるものがないか先に見る。
+
 ## 本家の現状（2026-11 にソースで確認）
 指の処理は `ios/EternalMonitor/Input/TouchRelayView.swift`（ジェスチャー判定は `TouchRelay.swift`、ペンは `PencilRelay.swift`）。
 - Drawing mode：キャンバス上の指をすべて無視する。指でキャンバスを動かせない。
