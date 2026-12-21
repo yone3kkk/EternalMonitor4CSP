@@ -8,7 +8,7 @@ import Foundation
 /// settings stay on the PC and nothing is shown here. Input kind 8, one
 /// began event per gesture: `keycode` names the gesture, and `buttons` bit 0
 /// says `xNorm`/`yNorm` hold the pencil's position.
-struct PencilActionRelay {
+enum PencilActionRelay {
     static let kind: UInt8 = 8
 
     enum Gesture: UInt16 {
@@ -20,31 +20,17 @@ struct PencilActionRelay {
         case began, changed, ended, cancelled
     }
 
-    private var squeezing = false
-
-    mutating func doubleTap(at point: TouchRelayMachine.Point?, timeUs: UInt64) -> [WireInputEvent] {
-        [Self.event(.doubleTap, at: point, timeUs: timeUs)]
+    static func doubleTap(at point: TouchRelayMachine.Point?, timeUs: UInt64) -> [WireInputEvent] {
+        [event(.doubleTap, at: point, timeUs: timeUs)]
     }
 
     /// A squeeze is sent once, when the hand lets go: the PC presses keys
     /// for it, which would repeat if each phase sent one. A cancelled one
     /// sends nothing.
-    mutating func squeeze(_ phase: Phase, at point: TouchRelayMachine.Point?, timeUs: UInt64) -> [WireInputEvent] {
-        switch phase {
-        case .began:
-            squeezing = true
-            return []
-        case .changed:
-            return []
-        case .cancelled:
-            squeezing = false
-            return []
-        case .ended:
-            // iPadOS can report an end without its start (a squeeze begun
-            // before this view appeared): it still counts.
-            squeezing = false
-            return [Self.event(.squeeze, at: point, timeUs: timeUs)]
-        }
+    static func squeeze(_ phase: Phase, at point: TouchRelayMachine.Point?, timeUs: UInt64) -> [WireInputEvent] {
+        // iPadOS can report an end without its start (a squeeze begun before
+        // this view appeared): it still counts.
+        phase == .ended ? [event(.squeeze, at: point, timeUs: timeUs)] : []
     }
 
     private static func event(_ gesture: Gesture, at point: TouchRelayMachine.Point?, timeUs: UInt64) -> WireInputEvent {

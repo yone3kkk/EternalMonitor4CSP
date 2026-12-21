@@ -77,7 +77,6 @@ final class RelayTouchUIView: UIView {
     private var forceHold = PencilForceHold()
     private var forceTimer: DispatchWorkItem?
     private var fingers = FingerRelayMachine<ObjectIdentifier>()
-    private var pencilActions = PencilActionRelay()
     private lazy var pencilInteraction: UIPencilInteraction = {
         let interaction = UIPencilInteraction()
         interaction.delegate = self
@@ -628,7 +627,7 @@ extension RelayTouchUIView: UIPencilInteractionDelegate {
     @available(iOS 17.5, *)
     func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
         guard !ignored(UIPencilInteraction.preferredTapAction) else { return }
-        sendPencilAction(pencilActions.doubleTap(at: tap.hoverPose.flatMap { point($0.location) },
+        sendPencilAction(PencilActionRelay.doubleTap(at: tap.hoverPose.flatMap { point($0.location) },
             timeUs: ControlChannel.clientNowUs()))
     }
 
@@ -642,13 +641,13 @@ extension RelayTouchUIView: UIPencilInteractionDelegate {
         case .ended: phase = .ended
         default: phase = .cancelled
         }
-        sendPencilAction(pencilActions.squeeze(phase, at: squeeze.hoverPose.flatMap { point($0.location) },
+        sendPencilAction(PencilActionRelay.squeeze(phase, at: squeeze.hoverPose.flatMap { point($0.location) },
             timeUs: ControlChannel.clientNowUs()))
     }
 
     /// Before iPadOS 17.5, which calls the method above instead.
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
         guard !ignored(UIPencilInteraction.preferredTapAction) else { return }
-        sendPencilAction(pencilActions.doubleTap(at: nil, timeUs: ControlChannel.clientNowUs()))
+        sendPencilAction(PencilActionRelay.doubleTap(at: nil, timeUs: ControlChannel.clientNowUs()))
     }
 }

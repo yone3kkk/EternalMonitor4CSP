@@ -31,6 +31,7 @@ $Sources = @(
     'Input/PencilRelay.swift'
     'Input/PointerRelay.swift'
     'Input/TouchRelay.swift'
+    'Network/WindowListWire.swift'
     'Network/WireProtocol.swift'
 )
 $Tests = @(
