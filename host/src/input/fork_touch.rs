@@ -8,9 +8,9 @@ use windows::Win32::UI::Controls::{
     POINTER_FEEDBACK_NONE, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
 };
 use windows::Win32::UI::Input::Pointer::{
-    InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_CANCELED, POINTER_FLAG_DOWN,
-    POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_PRIMARY, POINTER_FLAG_UP,
-    POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_TOUCH_INFO,
+    InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
+    POINTER_FLAG_INRANGE, POINTER_FLAG_PRIMARY, POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_INFO,
+    POINTER_TOUCH_INFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     PT_TOUCH, TOUCH_MASK_CONTACTAREA, TOUCH_MASK_PRESSURE,
@@ -21,7 +21,7 @@ use super::pen_contact::{NotReadyRetry, RefusalLog};
 
 /// Created at the first finger and kept while Windows takes its frames:
 /// creating a pointer device is slow, and Windows lists each one. A refused
-/// frame ends the device (see [`TouchDevice::inject`]).
+/// frame or a cancel ends the device (see [`TouchDevice::inject`]).
 #[derive(Debug, Default)]
 pub(crate) struct TouchDevice {
     handle: Option<HSYNTHETICPOINTERDEVICE>,
@@ -35,9 +35,7 @@ unsafe impl Send for TouchDevice {}
 
 impl Drop for TouchDevice {
     fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            unsafe { DestroySyntheticPointerDevice(handle) };
-        }
+        self.end();
     }
 }
 
@@ -46,8 +44,9 @@ fn flags(edge: TouchEdge) -> u32 {
     match edge {
         TouchEdge::Down => contact | POINTER_FLAG_DOWN.0,
         TouchEdge::Move => contact | POINTER_FLAG_UPDATE.0,
-        TouchEdge::Up => POINTER_FLAG_UP.0,
-        TouchEdge::Cancel => POINTER_FLAG_UP.0 | POINTER_FLAG_CANCELED.0,
+        // A cancel never gets here (see `inject`). A lift is the safe
+        // answer if one did: it leaves no finger down.
+        TouchEdge::Up | TouchEdge::Cancel => POINTER_FLAG_UP.0,
     }
 }
 
@@ -73,13 +72,30 @@ impl TouchDevice {
         self.handle
     }
 
+    /// Gives the device back: Windows cancels every finger it held for it.
+    fn end(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            unsafe { DestroySyntheticPointerDevice(handle) };
+        }
+    }
+
     /// One frame: `contacts` are in virtual-screen pointer coordinates and
     /// hold every finger Windows has, as it requires. False when there is no
     /// device or Windows refused the frame: the device is then gone, which ends every contact Windows
     /// held for it (a refused lift would otherwise leave one down for good,
     /// as after a UAC prompt), and the caller drops the round. The next
     /// finger makes a new device.
+    ///
+    /// A cancel is always for every finger ([`super::fingers`]'s
+    /// `cancel_all`), and ends the device too. Windows drops
+    /// `POINTER_FLAG_CANCELED` from an injected lift, so a palm let go that
+    /// way was a tap to the window under it (measured, 2026-12-26); only the
+    /// fingers of a device that goes away end as cancelled.
     pub(crate) fn inject(&mut self, contacts: &[TouchContact]) -> bool {
+        if contacts.iter().any(|c| c.edge == TouchEdge::Cancel) {
+            self.end();
+            return true;
+        }
         let landing = contacts.iter().any(|c| c.edge == TouchEdge::Down);
         // No device holds the round's contacts: the round drops, as after a
         // refused frame, rather than send moves for a contact never down.
@@ -140,9 +156,7 @@ impl TouchDevice {
                 "Windows refused a touch frame; ending the touch device"
             );
         }
-        if let Some(handle) = self.handle.take() {
-            unsafe { DestroySyntheticPointerDevice(handle) };
-        }
+        self.end();
         false
     }
 }

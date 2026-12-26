@@ -351,6 +351,11 @@ impl FingerMachine {
                 out
             }
             FingerPhase::Moved => {
+                // Also one that waits to lift with its pair: Windows still
+                // holds it, and would take the lift for a tap.
+                if palm && self.in_gesture(event.id) {
+                    return self.cancel_all(now);
+                }
                 if self.ignored.contains(&event.id) {
                     return Vec::new();
                 }
@@ -369,6 +374,16 @@ impl FingerMachine {
                 self.advance(now)
             }
             FingerPhase::Ended | FingerPhase::Cancelled => {
+                // UIKit cancels what it decides was never a finger, and a
+                // palm's size may first show in its end. Either makes the
+                // whole gesture doubtful, also while this finger still
+                // waits for its turn.
+                let cancelled = event.phase == FingerPhase::Cancelled;
+                if (palm || cancelled) && self.in_gesture(event.id) {
+                    let out = self.cancel_all(now);
+                    self.ignored.retain(|&id| id != event.id);
+                    return out;
+                }
                 if let Some(index) = self.ignored.iter().position(|&id| id == event.id) {
                     self.ignored.remove(index);
                     return Vec::new();
@@ -379,14 +394,8 @@ impl FingerMachine {
                 if self.fingers[index].lifted {
                     return Vec::new();
                 }
-                if event.phase == FingerPhase::Cancelled {
-                    // UIKit cancels what it decides was never a finger.
+                if palm || cancelled {
                     self.tap_possible = false;
-                    if self.fingers[index].sent.is_some() {
-                        let out = self.cancel_all(now);
-                        self.ignored.retain(|&id| id != event.id);
-                        return out;
-                    }
                     self.fingers.remove(index);
                     return self.advance(now);
                 }
@@ -395,6 +404,11 @@ impl FingerMachine {
                 self.advance(now)
             }
         }
+    }
+
+    /// Whether the finger is part of a gesture Windows has begun to see.
+    fn in_gesture(&self, id: u16) -> bool {
+        self.stage == Stage::Gesture && self.fingers.iter().any(|f| f.id == id)
     }
 
     /// Timed work: the next finger's turn, catching up, a still contact's
@@ -974,6 +988,17 @@ mod tests {
         assert_eq!(m.due(), None);
     }
 
+    /// The edge of every contact in `outputs`, which hold only touches.
+    fn all_edges(outputs: &[FingerOutput]) -> Vec<TouchEdge> {
+        outputs
+            .iter()
+            .flat_map(|output| match output {
+                FingerOutput::Touch(frame) => frame.iter().map(|c| c.edge),
+                FingerOutput::Key(action) => panic!("a key: {action:?}"),
+            })
+            .collect()
+    }
+
     #[test]
     fn one_finger_does_nothing_by_default() {
         let clock = Clock::new();
@@ -1179,6 +1204,69 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_finger_that_waits_its_turn_ends_the_gesture() {
+        let clock = Clock::new();
+        let mut m = FingerMachine::default();
+        m.finger(ev(1, Began, 100, 100), clock.at(0));
+        m.finger(ev(2, Began, 300, 100), clock.at(0));
+        // Only the first has reached Windows; the second is 80 ms behind.
+        let out = m.finger(ev(1, Moved, 200, 100), clock.at(30));
+        assert_eq!(all_edges(&out), [TouchEdge::Down]);
+        let out = m.finger(ev(2, Cancelled, 300, 100), clock.at(50));
+        assert_eq!(all_edges(&out), [TouchEdge::Cancel]);
+        assert!(!m.touching());
+        assert!(run(&mut m, &clock, 50, 500).is_empty());
+        assert!(m.finger(ev(1, Ended, 200, 100), clock.at(500)).is_empty());
+    }
+
+    #[test]
+    fn a_palm_that_shows_only_as_it_lifts_is_no_tap_and_no_lift() {
+        let clock = Clock::new();
+        let palm = FingerEvent {
+            radius_pt: 95.0,
+            ..ev(2, Ended, 300, 100)
+        };
+        // In a gesture.
+        let mut m = FingerMachine::default();
+        m.finger(ev(1, Began, 100, 100), clock.at(0));
+        m.finger(ev(2, Began, 300, 100), clock.at(0));
+        m.finger(ev(1, Moved, 200, 100), clock.at(30));
+        run(&mut m, &clock, 31, 200);
+        let out = m.finger(palm, clock.at(200));
+        assert_eq!(all_edges(&out), [TouchEdge::Cancel; 2]);
+        // In what would be a two-finger tap.
+        let mut m = FingerMachine::default();
+        m.finger(ev(1, Began, 100, 100), clock.at(0));
+        m.finger(ev(2, Began, 300, 100), clock.at(0));
+        assert!(m.finger(palm, clock.at(50)).is_empty());
+        assert!(m.finger(ev(1, Ended, 100, 100), clock.at(60)).is_empty());
+        assert_eq!(m.due(), None);
+    }
+
+    #[test]
+    fn a_finger_that_waits_to_lift_with_its_pair_can_still_be_cancelled() {
+        for (phase, radius_pt) in [(Moved, 95.0), (Cancelled, 20.0)] {
+            let clock = Clock::new();
+            let mut m = FingerMachine::default();
+            m.finger(ev(1, Began, 100, 100), clock.at(0));
+            m.finger(ev(2, Began, 300, 100), clock.at(0));
+            m.finger(ev(1, Moved, 200, 100), clock.at(30));
+            m.finger(ev(2, Moved, 330, 100), clock.at(40));
+            run(&mut m, &clock, 41, 150);
+            // The pair breaks up while CSP is still behind: both stay down.
+            m.finger(ev(1, Ended, 200, 100), clock.at(150));
+            assert!(m.touching());
+            let doubtful = FingerEvent {
+                radius_pt,
+                ..ev(2, phase, 300, 100)
+            };
+            let out = m.finger(doubtful, clock.at(170));
+            assert_eq!(all_edges(&out), [TouchEdge::Cancel; 2]);
+            assert!(run(&mut m, &clock, 170, 800).is_empty());
+        }
+    }
+
+    #[test]
     fn switching_to_pen_only_cancels_held_fingers() {
         let clock = Clock::new();
         let mut m = FingerMachine::default();
@@ -1375,6 +1463,11 @@ mod tests {
                         }
                     }
                 }
+                // A cancel takes the whole device (`fork_touch`).
+                assert!(
+                    frame.iter().all(|c| c.edge != TouchEdge::Cancel) || !self.any_down(),
+                    "a cancel left another finger down: {frame:?}"
+                );
             }
         }
 
