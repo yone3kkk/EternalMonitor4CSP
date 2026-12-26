@@ -1,0 +1,18 @@
+# EternalMonitor4CSP fork: made-up values in upstream's tests that gitleaks
+# takes for secrets. Listed by value, so a real one in the same file is found.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Dummy tokens and keys in upstream's tests"
+regexTarget = "secret"
+regexes = [
+  '''^00112233445566778899aabbccddeeff$''',
+  '''^0123456789abcdef0123456789abcdef$''',
+  '''^a747c2bcd011d4b50cef4ae0e0eb205d08bb4aa36f4f53f98af14fb11c088d3e$''',
+  '''^e5ef2d0a77db54c027ca4576a3685ca861b5c1ddbcbc5013813f2ac7901b1fe6$''',
+  '''^857d56cc6a72168add0b8504c3b5f323$''',
+  '''^6e19b875f7a561d6b3ca3dbb9ef42ac55de3e717881018204b8922b4d5e53bb2aa82c300bea7b65d2b671da71922ddf6472301b79bc270adfa8bf413285f2263$''',
+  # A Swift type name.
+  '''^Curve25519\.KeyAgreement\.PrivateKey$''',
+]
