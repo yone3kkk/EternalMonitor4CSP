@@ -4,7 +4,9 @@
 
 use std::time::Instant;
 
-use eframe::egui::{self, vec2, Ui};
+use eframe::egui::{
+    self, pos2, vec2, Color32, CursorIcon, Rect, Response, Sense, Stroke, Ui, WidgetInfo,
+};
 
 use super::theme::*;
 use super::widgets::{self, GAP};
@@ -16,9 +18,7 @@ impl AnalyzerApp {
     pub(super) fn fingers_section(&mut self, ui: &mut Ui) {
         let before = fingers::current();
         let mut s = before;
-        widgets::section_label(ui, "指とペン（EternalMonitor4CSP）");
-        widgets::list_card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        widgets::group(ui, "指とペン（EternalMonitor4CSP）", |ui| {
             widgets::setting_row(
                 ui,
                 "指の扱い",
@@ -60,9 +60,23 @@ impl AnalyzerApp {
                 },
             );
             widgets::divider(ui);
-            tap_row(ui, "2本指でタップ", "two_tap", &mut s.two_finger_tap, TapAction::Undo, "取り消し");
+            tap_row(
+                ui,
+                "2本指でタップ",
+                "two_tap",
+                &mut s.two_finger_tap,
+                TapAction::Undo,
+                "取り消し",
+            );
             widgets::divider(ui);
-            tap_row(ui, "3本指でタップ", "three_tap", &mut s.three_finger_tap, TapAction::Redo, "やり直し");
+            tap_row(
+                ui,
+                "3本指でタップ",
+                "three_tap",
+                &mut s.three_finger_tap,
+                TapAction::Redo,
+                "やり直し",
+            );
             widgets::divider(ui);
             ms_row(
                 ui,
@@ -147,9 +161,7 @@ impl AnalyzerApp {
     fn pencil_section(&mut self, ui: &mut Ui) {
         let before = pencil_actions::current();
         let mut s = before.clone();
-        widgets::section_label(ui, "Apple Pencil（EternalMonitor4CSP）");
-        widgets::list_card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        widgets::group(ui, "Apple Pencil（EternalMonitor4CSP）", |ui| {
             action_row(
                 ui,
                 "ダブルタップ",
@@ -243,6 +255,97 @@ fn key_row(ui: &mut Ui, title: &str, description: &str, id: &str, key: &mut Stri
     widgets::setting_row(ui, title, description, 300.0, |ui| key_field(ui, id, key));
 }
 
+/// Horizontal slider snapping to `step`. Left and right arrows adjust it
+/// when focused. Upstream's, which 0.4 dropped from `widgets`.
+fn slider(
+    ui: &mut Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    width: f32,
+    label: &str,
+) -> Response {
+    let (rect, mut response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
+    let (lo, hi) = (*range.start(), *range.end());
+    let rail = Rect::from_center_size(rect.center(), vec2(width - 18.0, 4.0));
+    let snap = |v: f32| ((v / step).round() * step).clamp(lo, hi);
+
+    if let Some(pointer) = response.interact_pointer_pos() {
+        if response.is_pointer_button_down_on() || response.clicked() {
+            let t = ((pointer.x - rail.left()) / rail.width()).clamp(0.0, 1.0);
+            let next = snap(lo + t * (hi - lo));
+            if next != *value {
+                *value = next;
+                response.mark_changed();
+            }
+        }
+    }
+    if response.has_focus() {
+        // Left and right adjust the value instead of moving focus.
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    ..Default::default()
+                },
+            )
+        });
+        let delta = ui.input(|i| {
+            let mut d = 0.0;
+            if i.key_pressed(egui::Key::ArrowRight) {
+                d += step;
+            }
+            if i.key_pressed(egui::Key::ArrowLeft) {
+                d -= step;
+            }
+            d
+        });
+        if delta != 0.0 {
+            let next = snap(*value + delta);
+            if next != *value {
+                *value = next;
+                response.mark_changed();
+            }
+        }
+    }
+    let current = *value;
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::slider(enabled, f64::from(current), label));
+
+    if ui.is_rect_visible(rect) {
+        let t = ((current - lo) / (hi - lo)).clamp(0.0, 1.0);
+        let knob_x = rail.left() + t * rail.width();
+        let painter = ui.painter();
+        painter.rect_filled(rail, 2.0, SURFACE_HOVER);
+        painter.rect_filled(
+            Rect::from_min_max(rail.min, pos2(knob_x, rail.max.y)),
+            2.0,
+            ACCENT,
+        );
+        let active = response.hovered() || response.dragged();
+        // The knob grows a little while it is being handled.
+        let radius = 7.5
+            + ui.ctx()
+                .animate_bool_with_time(response.id.with("knob"), active, 0.1);
+        let center = pos2(knob_x, rail.center().y);
+        painter.circle_filled(
+            center + vec2(0.0, 1.0),
+            radius + 1.0,
+            Color32::from_black_alpha(90),
+        );
+        painter.circle_filled(center, radius, TEXT);
+        if response.has_focus() {
+            painter.circle_stroke(
+                center,
+                radius + 3.0,
+                Stroke::new(1.5, mix(CANVAS, ACCENT, 70)),
+            );
+        }
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 /// A key combination as text, e.g. Ctrl+Shift+Q, flagged when it doesn't read.
 fn key_field(ui: &mut Ui, id: &str, key: &mut String) {
     ui.horizontal(|ui| {
@@ -279,7 +382,7 @@ fn slider_row(
                 vec2(64.0, 24.0),
                 egui::Label::new(mono(format!("{value:.0} {unit}"), 13.0)),
             );
-            widgets::slider(ui, value, range, step, 210.0, title);
+            slider(ui, value, range, step, 210.0, title);
         });
     });
 }

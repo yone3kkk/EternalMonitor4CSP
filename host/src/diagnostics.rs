@@ -185,6 +185,8 @@ fn log_stream_summary(shared: &SharedControl) {
         retransmits = sample.transport_retransmits, usb_drops = sample.usb_frames_dropped,
         pointer_sent = sample.pointer_states_sent, pointer_shapes = sample.pointer_shapes_sent,
         usb_state = %sample.usb_link_state, usb_devices = sample.usb_devices,
+        usb_way = sample.cable.told.way.as_str(), usb_trouble = sample.cable.told.trouble(),
+        usb_took_ms = sample.cable.told.took.as_millis() as u64,
         capture_heartbeat_age_ms = now_ms.saturating_sub(shared.hb_capture_frame_ms.load(Relaxed)),
         encode_heartbeat_age_ms = now_ms.saturating_sub(shared.hb_encode_frame_ms.load(Relaxed)),
         "Support stream summary");
@@ -197,7 +199,7 @@ pub const STEADY_AFTER: Duration = Duration::from_secs(10);
 /// What a session summary says about this PC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostFacts {
-    /// `win:<build>.<ubr>`.
+    /// `win:<build>.<ubr>`, on a Mac `macos:<major>.<minor>.<patch>`.
     pub os: String,
     /// The graphics card makers, `+`-joined, or `-`.
     pub gpu: String,
@@ -233,6 +235,16 @@ pub fn host_facts() -> &'static HostFacts {
         }
         #[cfg(not(windows))]
         HostFacts {
+            #[cfg(target_os = "macos")]
+            os: {
+                let version =
+                    objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+                format!(
+                    "macos:{}.{}.{}",
+                    version.majorVersion, version.minorVersion, version.patchVersion
+                )
+            },
+            #[cfg(not(target_os = "macos"))]
             os: os_token("", ""),
             gpu: gpu_token(&[]),
             hybrid: None,
@@ -241,6 +253,7 @@ pub fn host_facts() -> &'static HostFacts {
 }
 
 /// `win:<build>.<ubr>` when both are 1-6 digits, else `win:0.0`.
+#[cfg(any(not(target_os = "macos"), test))]
 fn os_token(build: &str, ubr: &str) -> String {
     let number = |text: &str| {
         let text = text.trim();
@@ -314,7 +327,8 @@ pub fn note_session_start(session_id: u32, shared: &SharedControl) {
     );
     *SESSION_FALLBACK.lock() = SessionFallback {
         session_id: Some(session_id),
-        mode: Some(Arc::clone(&shared.capture_target)),
+        // A second screen that fails late is no part of a tablet session.
+        mode: (!shared.tablet_mode).then(|| Arc::clone(&shared.capture_target)),
         reason: None,
     };
 }
@@ -495,6 +509,7 @@ pub fn session_summary(
         EndReason::Refused(_) => "error",
         _ if streamed => "streamed",
         EndReason::Goodbye(ByeReason::UserDisconnect) => "user_ended",
+        EndReason::Goodbye(ByeReason::Error) | EndReason::Liveness if end.pictureless => "error",
         EndReason::Goodbye(ByeReason::Error) | EndReason::Liveness => "no_picture",
         EndReason::Goodbye(_)
         | EndReason::Superseded
@@ -508,6 +523,8 @@ pub fn session_summary(
         EndReason::Refused(_) => "other",
         EndReason::LinkLost if matches!(end.link, LinkId::Usb { .. }) => "usb_lost",
         EndReason::LinkLost => "other",
+        EndReason::Liveness if end.pictureless => "signal_lost",
+        EndReason::Goodbye(ByeReason::Error) if end.pictureless => "other",
         EndReason::Liveness | EndReason::Goodbye(ByeReason::Error) if !streamed && gpu_refused => {
             "capture_failed"
         }
@@ -542,6 +559,7 @@ pub fn session_summary(
     let transport = match end.link {
         LinkId::Udp => "wifi",
         LinkId::Usb { .. } => "usb",
+        LinkId::Browser { .. } => "browser",
     };
     let ttff = end.first_video.map_or("-".to_string(), |video| {
         (video.as_millis().min(600_000) as u64).to_string()
@@ -549,12 +567,21 @@ pub fn session_summary(
     let hybrid = host
         .hybrid
         .map_or("-", |hybrid| if hybrid { "true" } else { "false" });
+    let hw = if host.os.starts_with("macos:") {
+        "mac"
+    } else {
+        "pc"
+    };
     format!(
         "session_summary v=1 role=pc session_id={session_id} nonce={:016x} transport={transport} \
          mode={} stage={stage} outcome={outcome} failure={failure} fallback={} end={end_token} \
-         ttff_ms={ttff} duration_ms={} os={} hw=pc gpu={} hybrid={hybrid}",
+         ttff_ms={ttff} duration_ms={} os={} hw={hw} gpu={} hybrid={hybrid}",
         end.client_nonce,
-        if second_screen {
+        // The v1 summary only names video modes. Keep its vocabulary and
+        // never count a session without a picture as a failed mirror attempt.
+        if end.pictureless {
+            "unknown"
+        } else if second_screen {
             "second_screen"
         } else {
             "mirror"
@@ -721,18 +748,20 @@ pub(crate) mod tests {
     /// `copy_session_summaries` (b-session-summaries.sql): the whole message
     /// matches, and the numbers are in range. With ETERNAL_SUMMARY_DUMP set,
     /// the line is also appended to that file, for the check in PostgreSQL.
+    /// A Mac's `os` and `hw` are ahead of it: the backend must learn them
+    /// before a release for the Mac.
     pub(crate) fn assert_contract(line: &str) {
         static CONTRACT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             regex::Regex::new(concat!(
                 r"^session_summary v=1 role=(pc|ipad) session_id=(0|[1-9][0-9]{0,9}|-) nonce=([0-9a-f]{16}|-)",
-                r" transport=(usb|wifi) mode=(mirror|second_screen|unknown)",
+                r" transport=(usb|wifi|browser) mode=(mirror|second_screen|unknown)",
                 r" stage=(started|hello_sent|accepted|video_sent|first_frame|steady)",
                 r" outcome=(streamed|no_reply|no_picture|pairing|user_ended|app_ended|error)",
                 r" failure=(none|no_reply|no_video|no_frame|vdd_enable_failed|vdd_attach_timeout|vdd_not_attached|capture_failed|encoder_failed|usb_lost|signal_lost|other)",
                 r" fallback=(none|attach_timeout|enable_failed|no_driver|no_frames|duplication_failed|remembered|vdd_only|panel_lost|other)",
                 r" end=(goodbye|liveness|superseded|shutdown|timeout|user|background|error)",
                 r" ttff_ms=(0|[1-9][0-9]{0,5}|-) duration_ms=(0|[1-9][0-9]{0,9})",
-                r" os=(win:[0-9]{1,6}\.[0-9]{1,6}|ipados:[0-9]{1,3}\.[0-9]{1,3}(\.[0-9]{1,3})?) hw=(pc|iPad[0-9]{1,2},[0-9]{1,2})",
+                r" os=(win:[0-9]{1,6}\.[0-9]{1,6}|macos:[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|(?:ipados|ios):[0-9]{1,3}\.[0-9]{1,3}(\.[0-9]{1,3})?) hw=(pc|mac|(?:iPad|iPhone)[0-9]{1,2},[0-9]{1,2})",
                 r" gpu=(-|AMD(\+Intel)?(\+NVIDIA)?(\+other)?|Intel(\+NVIDIA)?(\+other)?|NVIDIA(\+other)?|other) hybrid=(true|false|-)$",
             ))
             .unwrap()
@@ -840,6 +869,7 @@ pub(crate) mod tests {
 
     fn end(reason: EndReason, first_video_ms: Option<u64>, duration_ms: u64) -> SessionEnd {
         SessionEnd {
+            pictureless: false,
             session_id: (!matches!(reason, EndReason::Refused(_))).then_some(2_654_435_769),
             client_nonce: 0x0e2e_0001,
             link: LinkId::Udp,
@@ -858,6 +888,33 @@ pub(crate) mod tests {
                 .find_map(|word| word.strip_prefix(key))
                 .unwrap()
         })
+    }
+
+    #[test]
+    fn losing_a_tablet_session_is_not_a_missing_picture() {
+        let mut session = end(EndReason::Liveness, None, 30_000);
+        session.pictureless = true;
+        let line = session_summary(&session, false, None, false, &pc());
+        assert!(line.contains(" mode=unknown "));
+        assert_eq!(
+            tokens(&line),
+            ["accepted", "error", "signal_lost", "liveness"]
+        );
+    }
+
+    /// Nor is that of a device that shows only its buttons.
+    #[test]
+    fn losing_a_device_with_nothing_but_buttons_is_not_a_missing_picture() {
+        let shared = SharedControl::new(9876, 15_000_000);
+        crate::capture::tests::connect_buttons(&shared, 1);
+        let mut lost = shared.session.lock().link_lost(LinkId::Udp).ended.unwrap();
+        lost.reason = EndReason::Liveness;
+        let line = session_summary(&lost, true, None, false, &pc());
+        assert!(line.contains(" mode=unknown "), "{line}");
+        assert_eq!(
+            tokens(&line),
+            ["accepted", "error", "signal_lost", "liveness"]
+        );
     }
 
     #[test]
@@ -880,6 +937,21 @@ pub(crate) mod tests {
              fallback=attach_timeout end=goodbye ttff_ms=412 duration_ms=61234 \
              os=win:26200.9457 hw=pc gpu=Intel+NVIDIA hybrid=true"
         );
+        assert_contract(&line);
+    }
+
+    #[test]
+    fn a_browsers_summary_says_so() {
+        let browser = SessionEnd {
+            link: LinkId::Browser { id: 41 },
+            ..end(
+                EndReason::Goodbye(ByeReason::UserDisconnect),
+                Some(300),
+                60_000,
+            )
+        };
+        let line = session_summary(&browser, false, None, false, &pc());
+        assert!(line.contains(" transport=browser mode=mirror "), "{line}");
         assert_contract(&line);
     }
 
@@ -1072,6 +1144,23 @@ pub(crate) mod tests {
             &pc(),
         );
         assert_eq!(tokens(&line)[2], "no_video");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_calls_itself_one() {
+        let line = session_summary(
+            &end(EndReason::Shutdown, None, 0),
+            false,
+            None,
+            false,
+            host_facts(),
+        );
+        assert!(
+            line.contains(" os=macos:") && line.contains(" hw=mac "),
+            "{line}"
+        );
+        assert_contract(&line);
     }
 
     #[test]

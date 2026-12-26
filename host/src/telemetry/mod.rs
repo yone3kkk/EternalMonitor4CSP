@@ -14,9 +14,11 @@ use std::{
 mod periodic;
 mod redact;
 use periodic::Periodic;
+pub(crate) use redact::leave_out_names;
 #[cfg(any(windows, test))]
 pub(crate) use redact::note_audio_device;
 pub(crate) use redact::note_client_device;
+pub(crate) use redact::note_computer_name;
 #[cfg(windows)]
 pub(crate) use redact::note_hardware;
 
@@ -150,6 +152,10 @@ enum Sharing {
 }
 fn set_sharing(sharing: Sharing) {
     *lock(&SHARING_STATE) = sharing;
+}
+/// Whether this build has anywhere to send to.
+pub fn available() -> bool {
+    !matches!(*lock(&SHARING_STATE), Sharing::Unavailable)
 }
 /// What Settings shows about uploads, without field names or ids.
 pub fn summary() -> String {
@@ -459,9 +465,12 @@ pub fn record(line: &str) {
 fn automatically_uploaded(line: &str) -> bool {
     session_summary(line).is_some()
         || level(line) != "info"
-        || line
-            .split_once(' ')
-            .is_some_and(|(_, rest)| rest.trim_start() == "INFO EternalMonitor shutting down")
+        || line.split_once(' ').is_some_and(|(_, rest)| {
+            matches!(
+                rest.trim_start(),
+                "INFO EternalMonitor shutting down" | "INFO post_update result=ipad_received_video"
+            )
+        })
 }
 /// `line` as the queue keeps it: redacted with the device names known now,
 /// so a name the registry lets go later stays out of it. A session summary
@@ -836,6 +845,14 @@ mod tests {
     fn routine_logs_stay_local_and_support_reports_upload() {
         for (line, upload) in [
             ("2026-10-21T03:04:31Z  INFO Receiver report fps=60", false),
+            (
+                "2026-10-21T03:04:31Z  INFO post_update result=ipad_received_video",
+                true,
+            ),
+            (
+                "2026-10-21T03:04:31Z  INFO post_update result=ipad_received_video extra",
+                false,
+            ),
             (
                 "2026-10-21T03:04:31Z  INFO Connected to ERROR display",
                 false,

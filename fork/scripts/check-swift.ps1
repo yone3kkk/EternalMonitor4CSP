@@ -30,16 +30,18 @@ $Sources = @(
     'Input/PencilForceHold.swift'
     'Input/PencilRelay.swift'
     'Input/PointerRelay.swift'
+    'Input/RawFingerRelay.swift'
     'Input/TouchRelay.swift'
+    'Network/Talk.swift'
     'Network/WindowListWire.swift'
     'Network/WireProtocol.swift'
 )
 $Tests = @(
-    'FingerRelayTests.swift'
     'HostWindowOpenerTests.swift'
     'KeyboardRelayTests.swift'
     'PencilActionRelayTests.swift'
     'PencilForceHoldTests.swift'
+    'RawFingerRelayTests.swift'
     'SideloadDistributionTests.swift'
     'TouchRelayTests.swift'
     'WindowPickerTests.swift'
@@ -90,8 +92,23 @@ function New-SwiftPackage([string]$Dir) {
     foreach ($f in $Tests) {
         $from = Join-Path $ios "EternalMonitorTests/$f"
         if (-not (Test-Path $from)) { Fail "ファイルがありません: ios/EternalMonitorTests/$f" }
-        Copy-Item $from $tst
+        # Tests on the main actor build real views, which only a Mac can.
+        (Get-Content -Raw $from) -replace "`r`n", "`n" -replace '(?ms)^    @MainActor\n    func test.*?^    }\n', '' |
+            Set-Content -Encoding utf8 (Join-Path $tst (Split-Path -Leaf $f))
     }
+    # Stand-ins for what the sources above take from files that need UIKit.
+    @'
+import Foundation
+
+func L(_ key: String) -> String { key }
+enum DeviceNoun { static let isPhone = false }
+enum FrameRate { static let automatic = 0 }
+enum Haptics { enum Moment: Equatable { case hold, lift } }
+final class SupportDiagnostics: @unchecked Sendable {
+    static let shared = SupportDiagnostics()
+    func record(_ level: String, _ category: String, _ message: String) {}
+}
+'@ | Set-Content -Encoding utf8 (Join-Path $src 'StandIns.swift')
     '@_exported import Foundation' | Set-Content -Encoding utf8 (Join-Path $cg 'CoreGraphics.swift')
     @'
 // swift-tools-version:5.9

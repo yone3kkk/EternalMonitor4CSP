@@ -1,7 +1,7 @@
 import Foundation
 
 /// EternalMonitor4CSP fork: picks one of the PC's open windows to move onto
-/// this screen, for a PC that offers it (`HelloAck.hostCapWindows`).
+/// this screen, for a PC that offers it (`HelloAck.moreWindows`).
 ///
 /// Someone away from the PC's own monitors cannot reach a window that
 /// opened there; the PC lists its windows and moves the one picked

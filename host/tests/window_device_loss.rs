@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use eframe::egui_wgpu::winit::{watch, Answer, Asked, Replacement, REPLACEMENT_TIMEOUT};
+use eframe::egui_wgpu::winit::{watch, Answer, Asked, Replacement, Rest, REPLACEMENT_TIMEOUT};
 use eframe::egui_wgpu::{
     replacement_candidates, AdapterKey, RenderState, Renderer, RendererOptions, ScreenDescriptor,
     WgpuConfiguration,
@@ -23,8 +23,18 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
         .block_on(future)
 }
 
+/// An instance with the backends the app's window uses. On Windows that
+/// leaves out OpenGL: AMD's driver for it can hang as a thread exits.
+fn instance() -> wgpu::Instance {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    if cfg!(windows) {
+        descriptor.backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
+    }
+    wgpu::Instance::new(descriptor)
+}
+
 fn device() -> (wgpu::Device, wgpu::Queue) {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance = instance();
     let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
         .expect("a graphics adapter");
     block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device")
@@ -157,6 +167,39 @@ fn a_device_that_drew_for_a_while_starts_the_count_again() {
 }
 
 #[test]
+fn a_window_in_the_tray_lets_its_device_go_and_one_just_hidden_keeps_it() {
+    let start = Instant::now();
+    let mut rest = Rest::default();
+    // Not shown yet, or hidden by somebody else.
+    assert!(!rest.due(true, start));
+    assert!(!rest.due(true, start + 2 * Rest::AFTER));
+    Rest::allow(true);
+    let hidden = start + 3 * Rest::AFTER;
+    assert!(!rest.due(true, hidden));
+    assert!(!rest.due(true, hidden + Rest::AFTER / 2));
+    // Opened and hidden again: the time starts over.
+    assert!(!rest.due(false, hidden + Rest::AFTER / 2));
+    let again = hidden + Rest::AFTER;
+    assert!(!rest.due(true, again));
+    assert!(rest.due(true, again + Rest::AFTER));
+    Rest::allow(false);
+    assert!(!rest.due(true, again + 2 * Rest::AFTER));
+}
+
+#[test]
+fn a_device_let_go_is_made_again_at_once_however_often() {
+    let mut now = Instant::now();
+    let mut replacement = Replacement::default();
+    for _ in 0..3 * Replacement::MAX_FAILURES {
+        replacement.rested(now);
+        assert_eq!(replacement.wait(now), Some(Duration::ZERO));
+        // Closed again before it drew for long.
+        replacement.drew(now);
+        now += Duration::from_secs(1);
+    }
+}
+
+#[test]
 fn a_stuck_replacement_times_out_without_blocking_and_its_late_device_is_taken() {
     let (release, released) = std::sync::mpsc::channel::<()>();
     let start = Instant::now();
@@ -240,7 +283,7 @@ fn a_replacement_device_is_made_without_any_window_or_surface() {
     // adapter identities only, so a thread stuck in a driver can't hold the
     // window or touch it after it is gone.
     let config = WgpuConfiguration::default();
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance = instance();
     let drew_on = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
         .expect("a graphics adapter");
     let preferred = AdapterKey::of(&drew_on);

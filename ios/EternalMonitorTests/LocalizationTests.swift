@@ -8,8 +8,8 @@ final class LocalizationTests: XCTestCase {
         super.tearDown()
     }
 
-    private func table(_ code: String) throws -> [String: String] {
-        let url = try XCTUnwrap(Bundle.main.url(forResource: "Localizable", withExtension: "strings",
+    private func table(_ code: String, _ name: String = "Localizable") throws -> [String: String] {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: name, withExtension: "strings",
                                                 subdirectory: nil, localization: code), code)
         return try XCTUnwrap(NSDictionary(contentsOf: url) as? [String: String], code)
     }
@@ -23,6 +23,30 @@ final class LocalizationTests: XCTestCase {
     /// English strings whose translations come in a separate pass. Until
     /// then every language shows them in English.
     private let awaitingTranslation: Set<String> = []
+
+    /// The sentences about a Mac or an unknown computer are the ones about a
+    /// PC in other words, in every language.
+    func testEverySentenceForAnotherComputerIsOneAboutAPC() throws {
+        let about = Set(try table("en", "MacWords").keys)
+        XCTAssertGreaterThan(about.count, 60)
+        for language in AppLanguage.allCases {
+            let pcs = try table(language.rawValue)
+            for name in ["MacWords", "ComputerWords"] {
+                let strings = try table(language.rawValue, name)
+                XCTAssertEqual(Set(strings.keys), about, "\(language.rawValue) \(name)")
+                for (key, value) in strings {
+                    XCTAssertNotNil(pcs[key], "\(name): \(key)")
+                    XCTAssertEqual(specifiers(value), specifiers(key), "\(language.rawValue) \(name): \(key)")
+                    XCTAssertNil(value.range(of: #"\bPCs?\b|ПК"#, options: .regularExpression), "\(language.rawValue) \(name): \(value)")
+                }
+            }
+        }
+        LanguageStore.shared.choice = .de
+        XCTAssertEqual(L("Your PC isn't answering", on: .mac), "Dein Mac antwortet nicht")
+        XCTAssertEqual(L("Your PC isn't answering", on: nil), "Dein Computer antwortet nicht")
+        XCTAssertEqual(L("Your PC isn't answering", on: .windows), L("Your PC isn't answering"))
+        XCTAssertEqual(L("Try again", on: .mac), L("Try again"), "this one is the same for every computer")
+    }
 
     /// Every language has exactly English's strings, none empty, each with
     /// the same placeholders.
@@ -63,21 +87,18 @@ final class LocalizationTests: XCTestCase {
         let store = LanguageStore.shared
         store.choice = .de
         XCTAssertEqual(L("Settings"), "Einstellungen")
-        XCTAssertEqual(L("Reaching \("192.168.1.20")"), "Verbinde mit 192.168.1.20")
+        XCTAssertTrue(L("Looking for \("Studio")").contains("Studio"))
+        XCTAssertNotEqual(L("Looking for \("Studio")"), "Looking for Studio")
         XCTAssertEqual(store.layoutDirection, .leftToRight)
-        store.choice = .ja
-        XCTAssertEqual(L("Step \(1) of \(3)"), "ステップ 1/3")
-        store.choice = .ko
-        XCTAssertEqual(L("Step \(1) of \(3)"), "3단계 중 1단계")
         store.choice = .ar
         XCTAssertEqual(L("Settings"), "الإعدادات")
         XCTAssertEqual(store.layoutDirection, .rightToLeft)
         XCTAssertEqual(UserDefaults.standard.string(forKey: LanguageStore.defaultsKey), "ar")
-        // Kept English: not in the catalog, so every language shows the key.
-        XCTAssertEqual(L("Connection details"), "Connection details")
+        // Not in the catalog: every language shows the key.
+        XCTAssertEqual(L("Kept in English"), "Kept in English")
         store.choice = .en
         XCTAssertEqual(L("Settings"), "Settings")
-        XCTAssertEqual(L("Found \(2) PCs"), "Found 2 PCs")
+        XCTAssertEqual(L("Looking for \("Studio")"), "Looking for Studio")
         store.choice = nil
         XCTAssertEqual(store.current, AppLanguage.matching(Locale.preferredLanguages))
         XCTAssertEqual(UserDefaults.standard.string(forKey: LanguageStore.defaultsKey), "")
@@ -96,10 +117,10 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(UserDefaults.standard.string(forKey: LanguageStore.defaultsKey), before)
     }
 
-    /// Only a fresh install sees setup. What the app saves by itself at
+    /// Only a fresh install starts with the welcome screen. What the app saves by itself at
     /// launch doesn't count; anything a person's use saved does, a single
     /// changed setting included.
-    func testSetupIsForFreshInstallsOnly() {
+    func testTheWelcomeScreenIsForFreshInstallsOnly() {
         let launchWrites: [String: Any] = [
             "diagnosticsInstallationID": "A1B2", ForegroundMarker.key: ["version": "0.3.3"],
             "remoteConfigFetchedAt": Date(), "updateCheckedAt": Date(), "updateAvailableBuild": 40,
@@ -112,21 +133,18 @@ final class LocalizationTests: XCTestCase {
             "playPCaudio": false, "targetFPS": 120, "pictureFit": "fill", "allowUSB": false,
             "didSeeOnboarding": false, "lastHost": "192.168.1.20", "recentConnections": Data(),
             "deviceId": "42", "checkForUpdates": false, DiagnosticsUpload.enabledKey: true,
-            FeedbackAsk.doneKey: true, StarAsk.closedKey: true, "preferUSB": false, "promotionEnabled": false,
+            FeedbackAsk.doneKey: true, StarAsk.closedKey: true, StarAsk.keptKey: Data(), "preferUSB": false, "promotionEnabled": false,
         ]
         for (key, value) in upgrades {
             XCTAssertFalse(FirstRun.isFreshInstall(saved: launchWrites.merging([key: value]) { $1 }, hasPairings: false), key)
         }
     }
 
-    /// The cable card's usual statuses follow the language; its problem
-    /// stays English.
+    /// The cable's status follows the language, with the PC's name in it.
     func testUSBStatusesFollowTheLanguage() {
         LanguageStore.shared.choice = .de
-        XCTAssertEqual(USBStatusText.describe("USB: connecting"), "Verbinden per Kabel…")
         XCTAssertEqual(USBStatusText.describe("USB: connected to Studio PC"), "Per Kabel mit Studio PC verbunden.")
-        XCTAssertEqual(USBStatusText.describe("USB: off"), "Aus. Schalte es ein, um per Kabel zu verbinden.")
-        XCTAssertEqual(USBStatusText.describe("USB: unavailable"), "The cable can't be used right now. Wi-Fi still works.")
+        XCTAssertNotEqual(USBStatusText.describe("USB: unavailable"), "The cable can't be used right now. Wi-Fi still works.")
         LanguageStore.shared.choice = .ja
         XCTAssertEqual(USBStatusText.describe("USB: connected to Studio PC"), "ケーブルで Studio PC に接続済み。")
     }
@@ -207,7 +225,7 @@ final class KeyboardBarLanguageTests: XCTestCase {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
         defer { window.isHidden = true }
         window.rootViewController = UIHostingController(rootView:
-            TouchRelayView(keyboardVisible: .constant(false), active: true, onToggleHUD: {})
+            TouchRelayView(keyboardVisible: .constant(false), active: true, onToggleControls: {}, onTouching: { _ in })
                 .environmentObject(ConnectionManager())
                 .environmentObject(AppSettings()))
         window.makeKeyAndVisible()

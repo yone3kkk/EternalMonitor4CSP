@@ -1,7 +1,7 @@
 import Foundation
 
 /// EternalMonitor4CSP fork: Apple Pencil double taps and squeezes, for a PC
-/// that acts on them (`HelloAck.hostCapPencilActions`).
+/// that acts on them (`HelloAck.morePencilActions`).
 ///
 /// The iPad only says which gesture happened and where the pencil hovers;
 /// the PC decides what it does (`host/src/input/pencil_actions.rs`), so its

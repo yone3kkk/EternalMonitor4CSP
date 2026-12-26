@@ -21,15 +21,23 @@ before you publish details.
 
 Knowing these limits helps you judge whether a finding is new.
 
-- The stream is not encrypted. Video, audio and input cross the local network in
-  the clear. Until a future protocol version, someone who can watch the local
-  network can read the stream and the pairing token. This is documented and
-  intended to change; it does not need a report.
+- Between versions 0.4 and newer, the stream is encrypted, and every device has a
+  key of its own. With an older version on either side, video, audio and input
+  cross the local network in the clear, and someone who can watch the network can
+  read the stream and the pairing token. This is documented; it does not need a
+  report.
 - Pairing controls who may connect. A new iPad on Wi-Fi needs the host's six-digit
   code or its QR token. The host limits wrong guesses, and the iPad keeps the token
   in its Keychain. USB connections trust physical access and need no code.
 - The Windows host runs as the signed-in user. It turns the virtual display on and
   off through two scheduled tasks that the installer registers to run as SYSTEM.
+- AI agents reach the app only after its user turned that on and connected them, and
+  only from the same user account on the same computer. Each has its own key, which
+  is kept in the agent's own settings. An agent can change the picture, the device's
+  own settings and the buttons, and nothing about pairing, keys, microphones,
+  private connections, updates or administrator rights. It can't remove, rename or
+  imitate the buttons for a microphone, recording or going live. Other software already
+  running as the same user is outside this limit.
 - The installer is not code-signed yet. Check its SHA-256 against the release page.
 - In-app updates (Windows) trust the network for nothing: the host fetches over
   HTTPS from an allowlist of GitHub hosts, and the installer must match the

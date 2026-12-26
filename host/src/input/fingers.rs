@@ -1,7 +1,7 @@
 //! EternalMonitor4CSP fork: what the iPad's fingers do on the PC.
 //!
 //! An iPad in drawing mode sends every finger contact raw (input kind 7, see
-//! `HOSTCAP_FINGERS`). This state machine decides here what reaches Windows:
+//! `MORE_RAW_FINGERS`). This state machine decides here what reaches Windows:
 //!
 //! - The pen draws; fingers only move, zoom and rotate the canvas, through
 //!   Windows touch, which CLIP STUDIO PAINT turns into its own gestures.

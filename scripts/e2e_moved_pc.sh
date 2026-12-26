@@ -41,9 +41,11 @@ APP_LOG="$OUT/app.log"
 HOST_LOG="$OUT/host.log"
 
 # This Mac's address on its home network, read now: the move needs one.
-IFACE=$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}')
+# A Mac on both Ethernet and Wi-Fi can advertise a different local
+# interface from the default route. Match the one the simulator sees.
+IFACE=${EM_LAN_INTERFACE:-$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}')}
 LAN=$(ipconfig getifaddr "$IFACE" 2>/dev/null || true)
-python3 - "$LAN" <<'PY' || { echo "FAIL: no home network address on the default interface" >&2; exit 1; }
+python3 - "$LAN" <<'PY' || { echo "FAIL: no home network address on $IFACE" >&2; exit 1; }
 import ipaddress,sys
 a=ipaddress.ip_address(sys.argv[1])
 sys.exit(0 if a.version==4 and a.is_private and not a.is_loopback and a not in ipaddress.ip_network('100.64.0.0/10') else 1)
@@ -51,19 +53,7 @@ PY
 
 # The PC's port before and after the move: each free for UDP and TCP on every
 # address, checked together so the two differ.
-PORTS=$(python3 - "${EM_PORT:-0}" "${EM_NEW_PORT:-0}" <<'PY'
-import socket,sys
-held=[]
-for wanted in map(int, sys.argv[1:3]):
-    try:
-        udp=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); udp.bind(('0.0.0.0',wanted)); held.append(udp)
-        port=udp.getsockname()[1]
-        tcp=socket.socket(socket.AF_INET,socket.SOCK_STREAM); tcp.bind(('0.0.0.0',port)); held.append(tcp)
-    except OSError:
-        print(f"port {wanted} is in use"); sys.exit(1)
-    print(port)
-PY
-) || { echo "FAIL: $PORTS" >&2; exit 1; }
+PORTS=$(python3 "$ROOT/scripts/e2e_ports.py" "${EM_PORT:-0}" "${EM_NEW_PORT:-0}" 2>&1) || { echo "FAIL: $PORTS" >&2; exit 1; }
 PORT=$(echo "$PORTS" | sed -n 1p)
 NEW_PORT=$(echo "$PORTS" | sed -n 2p)
 [ "$PORT" != "$NEW_PORT" ] || { echo "FAIL: EM_PORT and EM_NEW_PORT must differ" >&2; exit 1; }
@@ -130,7 +120,7 @@ REQUIRE=$([ "$PAIRING" = on ] && echo true || echo false)
 echo "{\"bitrate_mbps\": 8, \"target_fps\": 30, \"start_on_boot\": false, \"stream_audio\": false, \"require_pairing\": $REQUIRE, \"auth_token_hex\": \"$TOKEN\"}" \
     > "$OUT/state/EternalMonitor/settings.json"
 start_host() {
-    APPDATA="$OUT/state" COMPUTERNAME="$PC_NAME" ETERNAL_HEADLESS=1 ETERNAL_E2E_LOG=1 ETERNAL_USB_DIRECT= \
+    APPDATA="$OUT/state" COMPUTERNAME="$PC_NAME" ETERNAL_HEADLESS=1 ETERNAL_TRANSPORT_V3=0 ETERNAL_E2E_LOG=1 ETERNAL_USB_DIRECT= \
     ETERNAL_CAPTURE=synthetic ETERNAL_AUDIO=synthetic ETERNAL_SYNTH_SIZE=640x360 ETERNAL_ENCODER=libx264 ETERNAL_FPS=30 \
         "$1" "$2" >>"$HOST_LOG" 2>&1 &
     HOST_PID=$!
@@ -159,8 +149,8 @@ LINK="$LAN:$PORT"
 # The simulator reaches this Mac's own address over loopback; the Mac's
 # network interface stands in for the iPad's Wi-Fi.
 SIMCTL_CHILD_EM_AUTOCONNECT="$LINK" SIMCTL_CHILD_EM_AUTOCONNECT_FOUND=1 SIMCTL_CHILD_EM_E2E_LOG=1 SIMCTL_CHILD_EM_USB_PORT=0 \
-    SIMCTL_CHILD_EM_ROUTE_INTERFACE="$IFACE" \
-    xcrun simctl launch "$UDID" com.eternal.monitor -didSeeOnboarding YES -allowUSB NO -autoReconnect YES -playPCaudio NO >/dev/null
+    SIMCTL_CHILD_EM_ROUTE_INTERFACE="$IFACE" SIMCTL_CHILD_EM_ROUTE_ADDRESS="$LAN" \
+    xcrun simctl launch "$UDID" com.eternal.monitor -didSeeOnboarding YES -privateConnection NO -allowUSB NO -autoReconnect YES -playPCaudio NO >/dev/null
 wait_for "no first stream" "$TIMEOUT_SECS" frames_at_least 1
 
 echo "==> Moving the PC to port $NEW_PORT; the old address goes silent"
@@ -200,8 +190,8 @@ frames=[i for i,l in enumerate(lines) if 'E2E_FIRST_FRAME' in l]
 old=int(pathlib.Path(count).read_text())
 host=pathlib.Path(host_log).read_text(errors='replace')
 errors=[]
-if port not in starts: errors.append('never retried the saved address')
-if old==0: errors.append('the saved address got no HELLO2')
+# A PC that proved its pairing before is asked to again, not dialled.
+if old==0: errors.append('never tried the saved address')
 if expect=='move':
     before=[m.group(1) for l in lines[:frames[0]] if (m:=re.search(r'Starting connection attempt=\S+ transport=WiFi to \S+:(\d+) ', l))] if frames else []
     if not frames: errors.append('no stream after the move')

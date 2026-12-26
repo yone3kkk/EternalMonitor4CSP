@@ -39,6 +39,14 @@ struct ContentRectMapper {
         }
     }
 
+    /// Whether more than a sliver of the view is left over around the whole
+    /// video. PCs round their sizes.
+    var hasBars: Bool {
+        let whole = ContentRectMapper(viewSize: viewSize, videoSize: videoSize).contentRect
+        guard whole.width > 0, whole.height > 0 else { return false }
+        return min(whole.width / viewSize.width, whole.height / viewSize.height) < 0.98
+    }
+
     /// The part of the video that is on screen. Fit: all of it. Fill: the
     /// whole view; the trimmed edges can't be reached.
     var visibleRect: CGRect {
@@ -165,10 +173,18 @@ struct TouchRelayMachine {
         ))]
     }
 
+    /// What a finger feels of what it just did: held long enough for a right
+    /// click, or dragging something from now on. A tap is felt by itself.
+    static func feel(of events: [WireInputEvent]) -> Haptics.Moment? {
+        guard let first = events.first, first.kind == Kind.touch, first.phase == Phase.began else { return nil }
+        if first.buttons == 0b10 { return .hold }
+        return events.contains { $0.phase == Phase.moved } ? .lift : nil
+    }
+
     // MARK: - Inputs
 
     mutating func touchBegan(
-        at point: Point?, isPencil: Bool, timeUs: UInt64
+        at point: Point?, isPencil: Bool, pressure: UInt16 = 0, timeUs: UInt64
     ) -> [Output] {
         if let point { lastInsidePoint = point }
         touchCount += 1
@@ -180,7 +196,8 @@ struct TouchRelayMachine {
             }
             if isPencil {
                 mode = .leftDown(isPencil: true)
-                return edge(Phase.began, kind: Kind.pencil, buttons: 1, at: point, timeUs: timeUs)
+                return edge(Phase.began, kind: Kind.pencil, buttons: 1, at: point, timeUs: timeUs,
+                            pressure: pressure)
             }
             mode = .pending(start: point, isPencil: false)
             pendingSinceUs = timeUs

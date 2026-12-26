@@ -4,16 +4,16 @@ import Foundation
 /// from `WireProtocol.swift` so that merging upstream's changes there stays
 /// easy. The encoding and parsing stay there, next to its private readers.
 extension HelloAck {
-    /// The PC takes raw fingers as input kind 7 (`FingerRelayMachine`) and
-    /// decides what they do. The top bit keeps clear of the bits upstream
-    /// hands out from the bottom.
-    static let hostCapFingers: UInt16 = 1 << 15
+    /// The PC takes raw fingers as input kind 7 (`RawFingerRelayMachine`) and
+    /// decides what they do. A bit of `more`, as the next two: the top
+    /// bits keep clear of those upstream hands out from the bottom.
+    static let moreRawFingers: UInt32 = 1 << 31
     /// The PC acts on Apple Pencil double taps and squeezes, input kind 8
     /// (`PencilActionRelay`).
-    static let hostCapPencilActions: UInt16 = 1 << 14
+    static let morePencilActions: UInt32 = 1 << 30
     /// The PC lists its open windows and moves the one picked onto this
     /// screen (`WindowPicker`).
-    static let hostCapWindows: UInt16 = 1 << 13
+    static let moreWindows: UInt32 = 1 << 29
 }
 
 /// One open window of the PC, one datagram of a list (see the Rust

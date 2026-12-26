@@ -1,5 +1,5 @@
 //! EternalMonitor4CSP fork: lists the PC's open windows for the iPad and
-//! moves the one picked onto the iPad's screen (`HOSTCAP_WINDOWS`). Someone
+//! moves the one picked onto the iPad's screen (`MORE_WINDOWS`). Someone
 //! away from the PC's own monitors has no other way to bring a window that
 //! opened there onto the iPad.
 //!
@@ -188,7 +188,7 @@ pub struct Request {
 }
 
 impl Request {
-    /// Reads input kind 9 (see `HOSTCAP_WINDOWS` for its layout); `None` for
+    /// Reads input kind 9 (see `MORE_WINDOWS` for its layout); `None` for
     /// one the protocol does not allow.
     pub fn from_input(session_id: u32, event: &InputEvent) -> Option<Self> {
         (event.kind == KIND_WINDOW && event.input_ver == 1 && event.phase == PHASE_BEGAN).then_some(

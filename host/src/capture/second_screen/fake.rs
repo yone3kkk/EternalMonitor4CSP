@@ -25,6 +25,8 @@ use crate::capture::recovery::{CaptureBlock, CaptureUnavailable};
 use crate::capture::OutputInfo;
 use crate::control::{CaptureTarget, SharedControl};
 use crate::gpu_preference::{Adapter, AdapterId, GpuFacts};
+use crate::supervisor::Publisher;
+use crate::vdd_settings::VddMode;
 
 /// A display that attaches a set time after it is turned on, or never. Its
 /// clock is the real one, plus whatever the test moved it on with
@@ -39,6 +41,10 @@ pub const APP_GPU: &str = "Fake GPU";
 /// The LUIDs of [`APP_GPU`] and of the PC's other card.
 const APP_CARD: AdapterId = (0, 1);
 const OTHER_CARD: AdapterId = (0, 2);
+
+/// Given the size asked for: the size Windows leaves the display at, and
+/// whether the change was undone.
+type Settle = Box<dyn FnMut((u32, u32)) -> ((u32, u32), bool) + Send>;
 
 struct Inner {
     /// See [`FakeDisplay::set_attach_after`].
@@ -57,6 +63,11 @@ struct Inner {
     facts: Arc<Mutex<Option<GpuFacts>>>,
     /// See [`FakeDisplay::move_virtual_display`].
     virtual_on_other_card: AtomicBool,
+    /// See [`FakeDisplay::while_listing`].
+    while_listing: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    size: Mutex<(u32, u32)>,
+    /// See [`FakeDisplay::on_settle`].
+    settle: Mutex<Option<Settle>>,
 }
 
 impl FakeDisplay {
@@ -75,6 +86,9 @@ impl FakeDisplay {
             desktop_away: Arc::new(AtomicBool::new(false)),
             facts: Arc::new(Mutex::new(Some(screen_on(None)))),
             virtual_on_other_card: AtomicBool::new(false),
+            while_listing: Mutex::new(None),
+            size: Mutex::new((1920, 1080)),
+            settle: Mutex::new(None),
         }))
     }
 
@@ -143,6 +157,26 @@ impl FakeDisplay {
             .store(other_card, Ordering::Relaxed);
     }
 
+    /// Call `run` during the next listing of the outputs, once.
+    pub fn while_listing(&self, run: impl FnOnce() + Send + 'static) {
+        *self.0.while_listing.lock() = Some(Box::new(run));
+    }
+
+    /// It is `shared`'s second screen, on at `size`, for a test that doesn't
+    /// start it.
+    pub fn stands_at(&self, shared: &SharedControl, size: (u32, u32)) {
+        *self.0.size.lock() = size;
+        *self.0.on_since.lock() = Some(self.now());
+        *shared.vdd_output.lock() = Some("virtual".into());
+        shared.vdd_live.lock().size = Some(size);
+    }
+
+    /// Have `settle` say what comes of each change of size, on the worker's
+    /// thread. Without it the display stays at its size.
+    pub fn on_settle(&self, settle: impl FnMut((u32, u32)) -> ((u32, u32), bool) + Send + 'static) {
+        *self.0.settle.lock() = Some(Box::new(settle));
+    }
+
     /// Each time it was turned on (true) or off, on its clock, since it was
     /// made.
     pub fn toggles(&self) -> Vec<(Duration, bool)> {
@@ -152,6 +186,10 @@ impl FakeDisplay {
 
 impl Driver for FakeDisplay {
     fn outputs(&self) -> Vec<OutputInfo> {
+        let while_listing = self.0.while_listing.lock().take();
+        if let Some(run) = while_listing {
+            run();
+        }
         let attached = self
             .0
             .on_since
@@ -177,7 +215,12 @@ impl Driver for FakeDisplay {
         };
         let mut outputs = vec![output("primary", true)];
         if attached {
-            outputs.push(output("virtual", false));
+            let (width, height) = *self.0.size.lock();
+            outputs.push(OutputInfo {
+                width,
+                height,
+                ..output("virtual", false)
+            });
         }
         outputs
     }
@@ -192,6 +235,17 @@ impl Driver for FakeDisplay {
             .lock()
             .push((now.duration_since(self.0.created), enabled));
         true
+    }
+
+    fn settle(&self, mut display: OutputInfo, wanted: Option<VddMode>) -> (OutputInfo, bool, bool) {
+        let mut undone = false;
+        if let Some((settle, mode)) = self.0.settle.lock().as_mut().zip(wanted) {
+            let size;
+            (size, undone) = settle((mode.width, mode.height));
+            *self.0.size.lock() = size;
+            (display.width, display.height) = size;
+        }
+        (display, undone, false)
     }
 
     fn now(&self) -> Instant {
@@ -295,16 +349,17 @@ pub(in crate::capture) fn outputs(
     installed(shared).map(|display| display.outputs())
 }
 
-/// What synthetic capture `generation` does with a fake display installed:
+/// What synthetic capture does with a fake display installed:
 /// whether it captures the second screen, as DXGI capture decides it, and
 /// so proves it with its first frame. Without one, it mirrors. None when the
-/// generation is already over.
-pub(crate) fn capture_second_screen(shared: &SharedControl, generation: u64) -> Option<bool> {
+/// pipeline is already over.
+pub(crate) fn capture_second_screen(publisher: Publisher) -> Option<bool> {
+    let shared = publisher.shared;
     if installed(shared).is_none() {
         return Some(false);
     }
     let requested = shared.capture_target.lock().clone();
-    let target = crate::capture::reconcile_virtual_display(&requested, shared, generation)?;
+    let target = crate::capture::reconcile_virtual_display(&requested, publisher)?;
     Some(matches!(&target, CaptureTarget::Output(name)
         if shared.vdd_output.lock().as_deref() == Some(name.as_str())))
 }

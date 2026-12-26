@@ -1,5 +1,5 @@
 //! EternalMonitor4CSP fork: what an Apple Pencil double tap or squeeze does
-//! on the PC (`HOSTCAP_PENCIL_ACTIONS`, input kind 8).
+//! on the PC (`MORE_PENCIL_ACTIONS`, input kind 8).
 //!
 //! The iPad only reports that one happened and where the pencil is; each is
 //! mapped here, on the PC's settings, to keys. Most actions are one key

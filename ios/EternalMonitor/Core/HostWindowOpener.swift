@@ -1,7 +1,7 @@
 import Foundation
 
 /// EternalMonitor4CSP fork: asks the PC to show its own app's window on
-/// this screen, for a PC that offers it (`HelloAck.hostCapWindows`).
+/// this screen, for a PC that offers it (`HelloAck.moreWindows`).
 ///
 /// The PC app lives in the tray, which stays on the PC's main monitor, so
 /// someone looking only at this screen cannot open the PC app's settings

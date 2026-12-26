@@ -34,6 +34,9 @@ enum Feedback {
         var connection: String?
         /// The diagnostics upload ID, which finds this iPad's rows.
         var supportID: String? = nil
+        var help: ConnectionHelp?
+        var attempts = 0
+        var attemptedTransport: String?
 
         @MainActor static func current(pcVersion: String?, connection: String?) -> Context {
             let info = Bundle.main.infoDictionary
@@ -46,6 +49,15 @@ enum Feedback {
                 connection: connection,
                 supportID: DiagnosticsUpload.shared.installationID
             )
+        }
+
+        /// "iPad", or "iPhone" when the model is one.
+        var device: String { DeviceNoun.noun(forModel: model) }
+
+        /// The model as the details name it. iPhone Duo is spelled out so its
+        /// mail is easy to find; other models give the identifier alone.
+        var modelName: String {
+            model == "iPhone19,4" ? "iPhone Duo (\(model))" : model
         }
 
         /// The hardware identifier, such as iPad16,3.
@@ -61,9 +73,18 @@ enum Feedback {
         }
     }
 
+    /// What the person answered in Get help.
+    struct Answers: Equatable {
+        /// What they were trying to do, in English.
+        var goal: String?
+        var comment = ""
+    }
+
     /// "EternalMonitor 0.3.2 (7) for iPad: Problem", so the studio can sort mail.
     static func subject(_ kind: Kind, _ context: Context) -> String {
-        "EternalMonitor \(context.appVersion) (\(context.build)) for iPad: \(kind.label)"
+        let base = "EternalMonitor \(context.appVersion) (\(context.build)) for \(context.device): \(kind.label)"
+        guard case .problem = kind, let help = context.help else { return base }
+        return base + " [" + help.rawValue + "]"
     }
 
     /// Said first in Mail whenever the Diagnostics report is attached, since
@@ -74,26 +95,30 @@ enum Feedback {
 
     /// Room to write, then the details in short lines. With the Diagnostics
     /// report attached, the email says so first.
-    static func body(_ kind: Kind, _ context: Context, attachesDiagnostics: Bool = false) -> String {
+    static func body(_ kind: Kind, _ context: Context, answers: Answers = Answers(), attachesDiagnostics: Bool = false) -> String {
         var lines: [String] = []
+        if let goal = answers.goal { lines.append("Trying to: \(goal)") }
         if let supportID = context.supportID {
             lines.append("Support ID: \(supportID)")
         }
         if case .problem(let title) = kind {
             lines.append("Problem: \(title)")
+            if let help = context.help { lines.append("Evidence: \(help.evidence)") }
+            if let transport = context.attemptedTransport { lines.append("Last attempt: \(transport)") }
+            if context.attempts > 0 { lines.append("Attempts: \(context.attempts)") }
         }
-        lines.append("App: EternalMonitor \(context.appVersion) (\(context.build)) for iPad")
-        lines.append("iPadOS: \(context.systemVersion)")
-        lines.append("iPad: \(context.model)")
+        lines.append("App: EternalMonitor \(context.appVersion) (\(context.build)) for \(context.device)")
+        lines.append("\(context.device == "iPhone" ? "iOS" : "iPadOS"): \(context.systemVersion)")
+        lines.append("\(context.device): \(context.modelName)")
         lines.append("PC app: \(context.pcVersion.map { "EternalMonitor \($0)" } ?? "unknown")")
         lines.append("Connection: \(context.connection ?? "not connected")")
         let notice = attachesDiagnostics ? attachmentNotice + "\n" : ""
-        return notice + "\n\n\n--\n" + lines.joined(separator: "\n")
+        return notice + answers.comment.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n\n--\n" + lines.joined(separator: "\n")
     }
 
     /// The whole message for Copy message, with where it goes.
-    static func fullText(_ kind: Kind, _ context: Context) -> String {
-        "To: \(email)\nSubject: \(subject(kind, context))\n\(body(kind, context))"
+    static func fullText(_ kind: Kind, _ context: Context, answers: Answers = Answers()) -> String {
+        "To: \(email)\nSubject: \(subject(kind, context))\n\(body(kind, context, answers: answers))"
     }
 
     /// Mail when it is set up; otherwise the sheet to copy from.
@@ -142,40 +167,6 @@ struct FeedbackAsk {
     }
 }
 
-/// The GitHub star card on the Connect screen, like the PC app's. It shows
-/// after a session of five minutes or more, never while streaming and
-/// never next to the feedback ask or the update banner. A tap opens the
-/// repository and turns it into a thank-you, which stays until closed;
-/// closing retires it for good.
-struct StarAsk {
-    static let tappedKey = "starCardTapped"
-    static let closedKey = "starCardClosed"
-
-    private(set) var tapped: Bool
-    private(set) var closed: Bool
-
-    init(defaults: UserDefaults = .standard) {
-        tapped = defaults.bool(forKey: Self.tappedKey)
-        closed = defaults.bool(forKey: Self.closedKey)
-    }
-
-    /// `ask` counts the long sessions, and wins while it is due. So does
-    /// the update banner.
-    func shown(_ ask: FeedbackAsk, streaming: Bool, updateBanner: Bool) -> Bool {
-        !closed && !streaming && !updateBanner && ask.longSessions >= 1 && !ask.due(streaming: streaming)
-    }
-
-    mutating func tap(defaults: UserDefaults = .standard) {
-        tapped = true
-        defaults.set(true, forKey: Self.tappedKey)
-    }
-
-    mutating func close(defaults: UserDefaults = .standard) {
-        closed = true
-        defaults.set(true, forKey: Self.closedKey)
-    }
-}
-
 /// EternalMonitor versions PCs announce over Bonjour, by address and name.
 @MainActor
 enum PCVersions {
@@ -193,8 +184,7 @@ enum PCVersions {
 
     #if DEBUG
     static func forget(name: String, address: String?) {
-        byKey[name] = nil
-        if let address { byKey[address] = nil }
+        for key in [name, address].compactMap({ $0 }) { byKey[key] = nil }
     }
     #endif
 

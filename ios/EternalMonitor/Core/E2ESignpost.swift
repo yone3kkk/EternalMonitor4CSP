@@ -1,3 +1,4 @@
+import EternalTransportV3
 import Foundation
 import os
 
@@ -50,15 +51,15 @@ enum E2E {
     /// (`eternaldisplay://host:port?t=…`, the QR code's text) also brings its
     /// token. `EM_AUTOCONNECT_FOUND=1` connects as a tap on a PC that Bonjour
     /// listed would.
-    static var autoconnectTarget: (host: String, port: UInt16, token: Data?, found: Bool)? {
+    static var autoconnectTarget: (host: String, port: UInt16, token: Data?, scan: Invitation?, found: Bool)? {
         guard let spec = ProcessInfo.processInfo.environment["EM_AUTOCONNECT"] else { return nil }
         let found = ProcessInfo.processInfo.environment["EM_AUTOCONNECT_FOUND"] == "1"
-        if case .success(let link) = PairingCode.parse(spec) { return (link.host, link.port, link.token, found) }
+        if case .success(let link) = PairingCode.parse(spec) { return (link.host, link.port, link.token, link.scan, found) }
         guard let colon = spec.lastIndex(of: ":"),
               let port = UInt16(spec[spec.index(after: colon)...])
         else { return nil }
         let host = String(spec[..<colon])
-        return host.isEmpty ? nil : (host, port, nil, found)
+        return host.isEmpty ? nil : (host, port, nil, nil, found)
     }
 
     /// Simulator builds: `EM_USB_PORT=port` moves the USB listener off 9877
@@ -74,12 +75,14 @@ enum E2E {
         return 9877
     }
 
-    /// Simulator builds: `EM_ROUTE_INTERFACE=en0` stands that interface in
-    /// for the loopback path to a PC on the simulator's own Mac, which no
-    /// iPad has (see `MovedPC.route`).
-    static var loopbackRouteInterface: String? {
+    /// A simulated iPad reaches every address of its own Mac over loopback.
+    /// Use the selected LAN interface's source address even when Bonjour
+    /// returned another one of the Mac's adapters.
+    static var loopbackRoute: (interface: String, address: String?)? {
         #if targetEnvironment(simulator)
-        return ProcessInfo.processInfo.environment["EM_ROUTE_INTERFACE"].flatMap { $0.isEmpty ? nil : $0 }
+        let env = ProcessInfo.processInfo.environment
+        guard let name = env["EM_ROUTE_INTERFACE"], !name.isEmpty else { return nil }
+        return (name, env["EM_ROUTE_ADDRESS"])
         #else
         return nil
         #endif

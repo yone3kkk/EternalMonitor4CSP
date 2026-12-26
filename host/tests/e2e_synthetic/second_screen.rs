@@ -13,7 +13,8 @@ use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 use eternal_host::capture::second_screen::{self, fake::FakeDisplay};
-use eternal_host::control::{CaptureTarget, VddStatus};
+use eternal_host::control::{CaptureTarget, SharedControl, VddStatus};
+use eternal_host::network::ListenOn;
 use eternal_host::supervisor::CURRENT_GENERATION;
 
 use super::*;
@@ -26,20 +27,21 @@ type Pictures = Vec<(u32, Instant)>;
 
 /// One app run of the host in Second screen mode, with `display` as its
 /// virtual display driver. Dropping it quits, as the app does.
-struct Host {
-    shared: SharedControl,
+pub(super) struct Host {
+    pub(super) shared: SharedControl,
     port: u16,
-    supervisor_tx: mpsc::Sender<SupervisorCommand>,
+    pub(super) supervisor_tx: mpsc::Sender<SupervisorCommand>,
     supervisor: Option<std::thread::JoinHandle<()>>,
     /// The pipeline generation running before any iPad connected.
     generation: u64,
 }
 
 impl Host {
-    fn start(display: &FakeDisplay, memory: &Path, wall: SystemTime) -> Self {
-        let port = free_udp_port();
-        let shared = SharedControl::new(port, pipeline::DEFAULT_BITRATE_BPS);
+    pub(super) fn start(display: &FakeDisplay, memory: &Path, wall: SystemTime) -> Self {
+        let (port, shared) = on_a_free_port(pipeline::DEFAULT_BITRATE_BPS);
         shared.pairing.lock().required = false;
+        // No such network, so only this machine reaches it.
+        *shared.listen_on.lock() = ListenOn::Adapter("only this machine".into());
         *shared.encoder_override.lock() = Some("libx264".into());
         *shared.capture_target.lock() = CaptureTarget::VirtualExtended;
         *shared.vdd_status.lock() = VddStatus::WaitingForClient;
@@ -74,11 +76,17 @@ impl Host {
     /// Unanswered until its first report: an answer runs the second screen's
     /// next step at once, and with an instant attach these tests would see
     /// no mirror before the switch.
-    fn connect(&self, nonce: u32) -> FakeReceiver {
-        FakeReceiver::handshake(self.port, CAP_DECODE_H264, 0, 0, nonce)
+    pub(super) fn connect(&self, nonce: u32) -> FakeReceiver {
+        self.connect_as(nonce, CAP_DECODE_H264, 0)
     }
 
-    fn status(&self) -> VddStatus {
+    /// [`Host::connect`] for an iPad with a number of its own, which the
+    /// size of its second screen is kept for.
+    pub(super) fn connect_as(&self, nonce: u32, decodes: u16, device: u64) -> FakeReceiver {
+        FakeReceiver::handshake(self.port, decodes, 0, 0, nonce, device)
+    }
+
+    pub(super) fn status(&self) -> VddStatus {
         *self.shared.vdd_status.lock()
     }
 }
@@ -102,7 +110,7 @@ impl Drop for Host {
 }
 
 /// Synthetic capture at the harness's size, without injected loss.
-fn synthetic_env() {
+pub(super) fn synthetic_env() {
     init_test_tracing();
     ffmpeg_next::init().unwrap();
     std::env::set_var("ETERNAL_CAPTURE", "synthetic");
@@ -113,7 +121,7 @@ fn synthetic_env() {
 }
 
 /// An empty folder standing for the app data folder.
-fn memory_dir(test: &str) -> PathBuf {
+pub(super) fn memory_dir(test: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("em-e2e-{}-{test}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -238,6 +246,49 @@ fn summary(nonce: u32) -> String {
         assert!(Instant::now() < deadline, "no summary for {nonce:x}");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Stop leaves the app open, but there is no transport left to check the
+/// reconnect deadline. The worker must see a Disable without Start or Quit.
+#[test]
+fn stop_releases_the_second_screen_without_another_transport_tick() {
+    let _env = test_env();
+    synthetic_env();
+    let memory = memory_dir("stop-second-screen");
+    let display = FakeDisplay::new(Some(Duration::ZERO), Duration::from_secs(30));
+    let host = Host::start(&display, &memory, SystemTime::now());
+    let mut receiver = host.connect(0x5707_4001);
+    watch(&mut receiver, Duration::from_secs(30), |pictures| {
+        !pictures.is_empty()
+            && CURRENT_GENERATION.load(Ordering::SeqCst) != host.generation
+            && host.status() == VddStatus::Active
+    });
+    assert_eq!(display.toggles().len(), 1);
+    // Pass the driver's minimum gap between changes, not the host's grace.
+    display.advance(Duration::from_secs(12));
+    host.supervisor_tx.send(SupervisorCommand::Stop).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while display.toggles().len() < 2 || host.status() != VddStatus::WaitingForClient {
+        assert!(
+            Instant::now() < deadline,
+            "Stop left the display {:?}, toggles {:?}",
+            host.status(),
+            display.toggles()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!host.shared.client_connected());
+    assert!(!host.shared.running.load(Ordering::SeqCst));
+    assert_eq!(
+        display
+            .toggles()
+            .iter()
+            .map(|&(_, on)| on)
+            .collect::<Vec<_>>(),
+        [true, false]
+    );
+    drop(host);
+    let _ = std::fs::remove_dir_all(memory);
 }
 
 /// A 0.3.2 iPad gave up 10 s after its HELLO2 without a picture, and over
@@ -554,7 +605,7 @@ fn a_late_attach_moves_the_stream_as_a_new_epoch_on_the_same_tunnel() {
 /// (`UnsupportedOnThisGpu`), and the next start doesn't attach (Windows
 /// showed the second screen as a copy of the main one). 0.3.4-beta.1 saved
 /// that for an hour and mirrored the blocked screen: no picture at all.
-/// Now nothing is saved, the Stream page's notice names the card the screen
+/// Now nothing is saved, the home page's notice names the card the screen
 /// moved to, and once the display attaches again (the user chose Extend)
 /// the next connection gets its picture from the second screen.
 #[test]

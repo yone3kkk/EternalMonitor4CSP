@@ -1,9 +1,9 @@
 //! EternalMonitor4CSP fork: the window list the host sends for
-//! [`HOSTCAP_WINDOWS`](super::HOSTCAP_WINDOWS), which describes the exchange.
+//! [`MORE_WINDOWS`](super::MORE_WINDOWS), which describes the exchange.
 //! A child of `control`, which re-exports it, so that merging upstream's
 //! control messages stays easy.
 
-use super::{truncated, truncated_name, Reader, WireError};
+use super::{truncated, truncated_name, Reader, WireError, MAX_NAME_LEN};
 
 pub const WINDOW_ACTION_LIST: u16 = 1;
 pub const WINDOW_ACTION_MOVE: u16 = 2;
@@ -156,8 +156,8 @@ pub(super) fn parse_window_list(r: &mut Reader) -> Result<WindowListMessage, Wir
             let index = r.u8()?;
             let flags = r.u8()?;
             let _reserved = r.u8()?;
-            let app = r.name()?;
-            let title = r.text(WINDOW_TITLE_MAX)?;
+            let app = r.name(MAX_NAME_LEN)?;
+            let title = r.name(WINDOW_TITLE_MAX)?;
             if count > WINDOW_LIST_MAX
                 || (count > 0 && index >= count)
                 || (count == 0 && index != 0)

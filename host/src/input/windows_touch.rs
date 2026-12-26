@@ -1,148 +1,123 @@
-//! EternalMonitor4CSP fork: the synthetic Windows touch device the iPad's
-//! fingers reach CLIP STUDIO PAINT through (see `fingers`).
+//! The Win32 calls behind the touchscreen.
+
+use std::time::{Duration, Instant};
 
 use tracing::warn;
 use windows::Win32::Foundation::{ERROR_NOT_READY, POINT, RECT};
 use windows::Win32::UI::Controls::{
-    CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
-    POINTER_FEEDBACK_NONE, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
+    CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, POINTER_FEEDBACK_DEFAULT,
+    POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
 };
 use windows::Win32::UI::Input::Pointer::{
-    InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_CANCELED, POINTER_FLAG_DOWN,
-    POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_PRIMARY, POINTER_FLAG_UP,
-    POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_TOUCH_INFO,
+    InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_INFO, POINTER_TOUCH_INFO,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    PT_TOUCH, TOUCH_MASK_CONTACTAREA, TOUCH_MASK_PRESSURE,
-};
+use windows::Win32::UI::WindowsAndMessaging::{PT_TOUCH, TOUCH_MASK_CONTACTAREA};
 
-use super::fingers::{TouchContact, TouchEdge};
-use super::pen_contact::{NotReadyRetry, RefusalLog};
+use eternal_wire::v2::control::MAX_FINGERS_DOWN;
 
-/// Created at the first finger and kept while Windows takes its frames:
-/// creating a pointer device is slow, and Windows lists each one. A refused
-/// frame ends the device (see [`TouchDevice::inject`]).
+use super::pen_contact::{pointer_flag, NotReadyRetry, RefusalLog};
+use super::touch::{Taken, TouchApi};
+use super::windows_inject::{self, Win32Handle};
+use super::{desktop_pixel_to_pointer_location, Injection, TouchContact, TouchPhase};
+
+/// Windows refuses frames that come much faster than one every 100 µs, a
+/// dozen or so in a row (`pen_contact::FRAME_SPACING`). Fingers need four at
+/// most at a time, so waiting here costs the input thread under 1 ms, and
+/// only where a finger comes down or lifts.
+const FRAME_SPACING: Duration = Duration::from_micros(250);
+
 #[derive(Debug, Default)]
-pub(crate) struct TouchDevice {
-    handle: Option<HSYNTHETICPOINTERDEVICE>,
-    failed: bool,
+pub(super) struct Win32Touch {
+    warned: RefusalLog<windows::core::HRESULT>,
     retry: NotReadyRetry,
-    refusals: RefusalLog<windows::core::HRESULT>,
+    last: Option<Instant>,
 }
 
-// SAFETY: the handle is used only from the input thread that owns the relay.
-unsafe impl Send for TouchDevice {}
+impl TouchApi for Win32Touch {
+    type Handle = Win32Handle;
+    type Error = windows::core::Error;
 
-impl Drop for TouchDevice {
-    fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            unsafe { DestroySyntheticPointerDevice(handle) };
+    fn create(&mut self) -> Result<Win32Handle, windows::core::Error> {
+        unsafe {
+            CreateSyntheticPointerDevice(
+                PT_TOUCH,
+                MAX_FINGERS_DOWN as u32,
+                POINTER_FEEDBACK_DEFAULT,
+            )
         }
+        .map(Win32Handle)
     }
-}
 
-fn flags(edge: TouchEdge) -> u32 {
-    let contact = POINTER_FLAG_INRANGE.0 | POINTER_FLAG_INCONTACT.0;
-    match edge {
-        TouchEdge::Down => contact | POINTER_FLAG_DOWN.0,
-        TouchEdge::Move => contact | POINTER_FLAG_UPDATE.0,
-        TouchEdge::Up => POINTER_FLAG_UP.0,
-        TouchEdge::Cancel => POINTER_FLAG_UP.0 | POINTER_FLAG_CANCELED.0,
+    fn destroy(&mut self, handle: Win32Handle) {
+        unsafe { DestroySyntheticPointerDevice(handle.0) };
     }
-}
 
-impl TouchDevice {
-    /// The device, made if there is none. After Windows refused to make
-    /// one, only a finger landing asks again: a refusal can pass (the secure
-    /// desktop), and asking once per touch keeps a lasting one cheap.
-    fn handle(&mut self, landing: bool) -> Option<HSYNTHETICPOINTERDEVICE> {
-        if self.handle.is_none() && (!self.failed || landing) {
-            match unsafe { CreateSyntheticPointerDevice(PT_TOUCH, 2, POINTER_FEEDBACK_NONE) } {
-                Ok(handle) => {
-                    self.handle = Some(handle);
-                    self.failed = false;
-                }
-                Err(error) => {
-                    if !self.failed {
-                        warn!(%error, "Windows refused a touch device; fingers do nothing for now");
-                    }
-                    self.failed = true;
-                }
-            }
+    fn inject(&mut self, handle: Win32Handle, frame: &[TouchContact]) -> Taken {
+        let shown: Vec<_> = frame.iter().copied().map(Injection::Touch).collect();
+        if !windows_inject::probe_guard_allows(&shown) {
+            warn!("Input probe guard rejected a touch frame");
+            return Taken::No;
         }
-        self.handle
-    }
-
-    /// One frame: `contacts` are in virtual-screen pointer coordinates and
-    /// hold every finger Windows has, as it requires. False when there is no
-    /// device or Windows refused the frame: the device is then gone, which ends every contact Windows
-    /// held for it (a refused lift would otherwise leave one down for good,
-    /// as after a UAC prompt), and the caller drops the round. The next
-    /// finger makes a new device.
-    pub(crate) fn inject(&mut self, contacts: &[TouchContact]) -> bool {
-        let landing = contacts.iter().any(|c| c.edge == TouchEdge::Down);
-        // No device holds the round's contacts: the round drops, as after a
-        // refused frame, rather than send moves for a contact never down.
-        let Some(handle) = self.handle(landing) else {
-            return false;
-        };
-        let infos: Vec<POINTER_TYPE_INFO> = contacts
+        let screen = windows_inject::virtual_screen();
+        let contacts: Vec<_> = frame
             .iter()
             .map(|contact| {
-                let at = POINT {
-                    x: contact.x,
-                    y: contact.y,
-                };
-                let primary = if contact.slot == 0 {
-                    POINTER_FLAG_PRIMARY.0
-                } else {
-                    0
-                };
-                POINTER_TYPE_INFO {
-                    r#type: PT_TOUCH,
-                    Anonymous: POINTER_TYPE_INFO_0 {
-                        touchInfo: POINTER_TOUCH_INFO {
-                            pointerInfo: POINTER_INFO {
-                                pointerType: PT_TOUCH,
-                                pointerId: contact.slot,
-                                pointerFlags: POINTER_FLAGS(flags(contact.edge) | primary),
-                                ptPixelLocation: at,
-                                ..Default::default()
-                            },
-                            touchMask: TOUCH_MASK_CONTACTAREA | TOUCH_MASK_PRESSURE,
-                            rcContact: RECT {
-                                left: at.x - 4,
-                                top: at.y - 4,
-                                right: at.x + 4,
-                                bottom: at.y + 4,
-                            },
-                            pressure: 512,
-                            ..Default::default()
-                        },
-                    },
-                }
+                let (x, y) = desktop_pixel_to_pointer_location(contact.x, contact.y, screen);
+                pointer(contact, x, y)
             })
             .collect();
+        while self.last.is_some_and(|last| last.elapsed() < FRAME_SPACING) {
+            std::hint::spin_loop();
+        }
         let not_ready = windows::core::HRESULT::from_win32(ERROR_NOT_READY.0);
         let result = self.retry.call(
-            || unsafe { InjectSyntheticPointerInput(handle, &infos) },
+            || unsafe { InjectSyntheticPointerInput(handle.0, &contacts) },
             |error| error.code() == not_ready,
         );
+        self.last = Some(Instant::now());
         let Err(error) = result else {
-            return true;
+            super::log_injections(&shown);
+            return Taken::Yes;
         };
-        // Logged at the 1st, 10th, 100th... refusal of each kind.
-        if let Some(count) = self.refusals.note(error.code()) {
-            warn!(
-                %error,
-                count,
-                contacts = infos.len(),
-                "Windows refused a touch frame; ending the touch device"
-            );
+        if let Some(count) = self.warned.note(error.code()) {
+            warn!(%error, count, ?frame, ?screen, "Windows rejected touch input");
         }
-        if let Some(handle) = self.handle.take() {
-            unsafe { DestroySyntheticPointerDevice(handle) };
+        if error.code() == not_ready {
+            Taken::NotYet
+        } else {
+            Taken::No
         }
-        false
+    }
+}
+
+fn pointer(contact: &TouchContact, x: i32, y: i32) -> POINTER_TYPE_INFO {
+    use pointer_flag::*;
+    let flags = match contact.phase {
+        TouchPhase::Down => DOWN | INRANGE | INCONTACT,
+        TouchPhase::Move => UPDATE | INRANGE | INCONTACT,
+        TouchPhase::Up => UP,
+    };
+    let mut touch = POINTER_TOUCH_INFO {
+        pointerInfo: POINTER_INFO {
+            pointerType: PT_TOUCH,
+            pointerId: u32::from(contact.slot),
+            pointerFlags: POINTER_FLAGS(flags),
+            ptPixelLocation: POINT { x, y },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    if contact.radius > 0 {
+        touch.touchMask = TOUCH_MASK_CONTACTAREA;
+        touch.rcContact = RECT {
+            left: x - contact.radius,
+            top: y - contact.radius,
+            right: x + contact.radius,
+            bottom: y + contact.radius,
+        };
+    }
+    POINTER_TYPE_INFO {
+        r#type: PT_TOUCH,
+        Anonymous: POINTER_TYPE_INFO_0 { touchInfo: touch },
     }
 }

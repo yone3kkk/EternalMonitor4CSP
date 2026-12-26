@@ -32,23 +32,12 @@ $staging = Join-Path $repo "build\installer-staging"
 $outDir  = Join-Path $repo "build\out"
 
 # --- Locate the Inno Setup compiler ---------------------------------------------
-$iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
-if (-not $iscc) {
-    foreach ($c in @(
-        "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
-        "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-        "C:\Program Files\Inno Setup 6\ISCC.exe")) {
-        if (Test-Path $c) { $iscc = $c; break }
-    }
-}
-if (-not $iscc) {
-    throw "Inno Setup compiler (ISCC.exe) not found. Install it with: winget install JRSoftware.InnoSetup"
-}
+$iscc = & (Join-Path $PSScriptRoot "get-inno.ps1")
 Write-Host "[setup] ISCC: $iscc"
 
 # --- Build the release binary ----------------------------------------------------
 Write-Host "[1/5] Building release binary..."
-cargo build --release --locked -p eternal-host -p eternal-updater
+cargo build --release --locked -p eternal-host -p eternal-updater -p eternal-camera
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
 # --- Stage the payload -----------------------------------------------------------
@@ -60,6 +49,29 @@ New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 Copy-Item "target\release\eternal-host.exe" (Join-Path $staging "EternalMonitor-host.exe")
 # Installs updates in place; see updater/src/lib.rs.
 Copy-Item "target\release\eternal-updater.exe" (Join-Path $staging "EternalMonitor-updater.exe")
+# The camera for the programs on Windows 11; see camera/src/lib.rs. In a folder of
+# its own, since Setup gives it another name.
+New-Item -ItemType Directory -Path (Join-Path $staging "camera") | Out-Null
+Copy-Item "target\release\eternal_camera.dll" (Join-Path $staging "camera\EternalMonitor-camera.dll")
+
+# The app needs Microsoft's C runtime, which isn't part of Windows: a PC where no
+# other program brought it would refuse to start the app. Microsoft allows it to
+# ship beside the app (it is in Visual Studio's redistributable folder).
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$runtime = if (Test-Path $vswhere) {
+    & $vswhere -latest -products * -property installationPath |
+        ForEach-Object { Get-ChildItem "$_\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll" -ErrorAction SilentlyContinue } |
+        Sort-Object { [version]$_.VersionInfo.FileVersionRaw } | Select-Object -Last 1
+}
+$runtimeSig = if ($runtime) { Get-AuthenticodeSignature $runtime.FullName }
+if ($runtimeSig -and $runtimeSig.Status -eq "Valid" -and $runtimeSig.SignerCertificate.Subject -match "O=Microsoft Corporation") {
+    Copy-Item $runtime.FullName $staging
+    Write-Host "      C runtime: $($runtime.VersionInfo.FileVersionRaw)"
+} elseif ($StrictSignature -or $env:CI) {
+    throw "vcruntime140.dll, signed by Microsoft, was not found in Visual Studio's redistributable folder."
+} else {
+    Write-Warning "vcruntime140.dll was not found: the app won't start on a PC without Microsoft's C runtime."
+}
 
 # FFmpeg runtime DLLs + utility. FFMPEG_DIR (the same env var the build uses)
 # wins; .cargo\config.toml is the fallback for developer machines that pin it there.
@@ -74,13 +86,23 @@ if (-not $ffmpegDir) { throw "FFMPEG_DIR is not set. Point it at your FFmpeg 7.1
 $ffmpegBin = Join-Path $ffmpegDir "bin"
 Copy-Item "$ffmpegBin\*.dll" $staging
 if (Test-Path "$ffmpegBin\ffmpeg.exe") { Copy-Item "$ffmpegBin\ffmpeg.exe" $staging }
-
-foreach ($doc in @("README.md", "LICENSE", "scripts\QUICKSTART.txt")) {
-    if (Test-Path $doc) { Copy-Item $doc $staging }
+# Its licence has to come with it.
+$ffmpegLicence = Join-Path $ffmpegDir "LICENSE"
+if (Test-Path $ffmpegLicence) {
+    Copy-Item $ffmpegLicence (Join-Path $staging "FFmpeg-LICENSE.txt")
+} elseif ($StrictSignature -or $env:CI) {
+    throw "FFmpeg's LICENSE was not found in $ffmpegDir."
+} else {
+    Write-Warning "FFmpeg's LICENSE was not found in $ffmpegDir."
 }
+
+Copy-Item "LICENSE" $staging
 # The Geist fonts are embedded in the exe; the OFL requires their licence to ship with them.
 Copy-Item "host\assets\fonts\OFL.txt" (Join-Path $staging "Geist-OFL.txt")
 Copy-Item "host\assets\fonts\Noto-OFL.txt" (Join-Path $staging "Noto-OFL.txt")
+# Windows reads it to install an app from the Microsoft Store for the user.
+Copy-Item "host\assets\winget\Microsoft.Management.Deployment.winmd" $staging
+Copy-Item "host\assets\winget\LICENSE.txt" (Join-Path $staging "winget-LICENSE.txt")
 
 # --- Stage the bundled virtual display driver, if supplied -----------------------
 Write-Host "[3/5] Looking for the virtual display driver..."

@@ -1,82 +1,86 @@
 import CoreGraphics
 import Foundation
 
-/// EternalMonitor4CSP fork: in drawing mode, a PC with
-/// `HelloAck.hostCapFingers` gets every finger raw, as input kind 7, and
-/// decides there what it does (palm rejection, gestures as Windows touch).
-/// The PC owns those choices, so this only numbers the contacts and keeps
-/// their last position for a cancel.
-struct FingerRelayMachine<Key: Hashable> {
-    static var kind: UInt8 { 7 }
+/// Fingers as a Windows touchscreen's: keeps how each one is and says so for
+/// all of them at once (`Fingers`), again and again while any is down and a
+/// little after the last one lifted. So a lost message needs no answer.
+/// Pure; `RelayTouchUIView` feeds it and has the clock. The connection keeps
+/// it: touch switched off and on makes another view in the same session, and
+/// the PC takes a number it already had for an old message.
+final class FingerRelayMachine {
+    /// Windows takes ten.
+    static let maxDown = 10
+    /// How long a finger that lifted is still named.
+    static let namedAfterUs: UInt64 = 300_000
+    /// How often the message is repeated while nothing changes. The PC gives
+    /// up on fingers it hasn't heard of for five times this.
+    static let repeatSeconds = 0.1
 
     private struct Contact {
-        var id: UInt16
-        var point: TouchRelayMachine.Point
-        var radius: CGFloat
-        var tolerance: CGFloat
+        var touch: ObjectIdentifier?
+        var finger: Finger
+        var endedUs: UInt64?
     }
 
-    private var contacts: [Key: Contact] = [:]
-    private var nextId: UInt16 = 1
+    private var contacts: [Contact] = []
+    private var nextContact: UInt8 = 0
+    private var number: UInt32 = 0
+    /// The PC still has to hear that nothing is left.
+    private(set) var needsRepeat = false
 
-    var isEmpty: Bool { contacts.isEmpty }
+    /// Whether the touch counts: beside the picture, or as an eleventh, it
+    /// doesn't, until it lifts.
+    func began(_ touch: ObjectIdentifier, at point: TouchRelayMachine.Point?, radius: UInt16) -> Bool {
+        guard let point, contacts.count(where: { $0.endedUs == nil }) < Self.maxDown else { return false }
+        // One that rested through 256 others still has its number.
+        while contacts.contains(where: { $0.finger.contact == nextContact }) { nextContact &+= 1 }
+        contacts.append(Contact(touch: touch, finger: Finger(contact: nextContact, phase: .down, xNorm: point.x, yNorm: point.y, radius: radius)))
+        nextContact &+= 1
+        return true
+    }
 
-    /// `radius` and `tolerance` are `UITouch.majorRadius` and its tolerance,
-    /// in points.
-    mutating func began(_ key: Key, at point: TouchRelayMachine.Point, radius: CGFloat,
-                        tolerance: CGFloat, timeUs: UInt64) -> [WireInputEvent] {
-        var events: [WireInputEvent] = []
-        if contacts[key] != nil {
-            events += ended(key, at: nil, radius: nil, tolerance: nil, cancelled: true, timeUs: timeUs)
+    func moved(_ touch: ObjectIdentifier, to point: TouchRelayMachine.Point?, radius: UInt16) -> Bool {
+        guard let point, let at = contacts.firstIndex(where: { $0.touch == touch }) else { return false }
+        (contacts[at].finger.xNorm, contacts[at].finger.yNorm, contacts[at].finger.radius) = (point.x, point.y, radius)
+        return true
+    }
+
+    func ended(_ touch: ObjectIdentifier, at point: TouchRelayMachine.Point?, cancelled: Bool, timeUs: UInt64) -> Bool {
+        guard let at = contacts.firstIndex(where: { $0.touch == touch }) else { return false }
+        if let point { (contacts[at].finger.xNorm, contacts[at].finger.yNorm) = (point.x, point.y) }
+        end(at, cancelled ? .cancelled : .lifted, timeUs)
+        return true
+    }
+
+    /// Ends the fingers of these touches without a tap. Those still down count
+    /// for nothing until they lift. False when none was down.
+    func cancel(_ touches: Set<ObjectIdentifier>, timeUs: UInt64) -> Bool {
+        let down = contacts.indices.filter { at in contacts[at].touch.map(touches.contains) ?? false }
+        for at in down { end(at, .cancelled, timeUs) }
+        return !down.isEmpty
+    }
+
+    /// For a new session, whose PC has heard nothing. What is still down
+    /// counts again after it lifts.
+    func startOver() {
+        (contacts, nextContact, number, needsRepeat) = ([], 0, 0, false)
+    }
+
+    private func end(_ at: Int, _ phase: FingerPhase, _ timeUs: UInt64) {
+        contacts[at].touch = nil
+        contacts[at].finger.phase = phase
+        contacts[at].endedUs = timeUs
+    }
+
+    /// How the fingers are now.
+    func message(timeUs: UInt64) -> Fingers {
+        contacts.removeAll { $0.endedUs.map { timeUs &- $0 > Self.namedAfterUs } ?? false }
+        // Those that ended first go when there are too many.
+        while contacts.count > Fingers.maxCount, let oldest = contacts.firstIndex(where: { $0.endedUs != nil }) {
+            contacts.remove(at: oldest)
         }
-        let contact = Contact(id: nextId, point: point, radius: radius, tolerance: tolerance)
-        // Ids only need to differ among the fingers down together.
-        nextId = nextId == .max ? 1 : nextId + 1
-        contacts[key] = contact
-        return events + [Self.event(contact, phase: 0, timeUs: timeUs)]
-    }
-
-    mutating func moved(_ key: Key, at point: TouchRelayMachine.Point, radius: CGFloat,
-                        tolerance: CGFloat, timeUs: UInt64) -> [WireInputEvent] {
-        guard var contact = contacts[key] else { return [] }
-        contact.point = point
-        contact.radius = radius
-        contact.tolerance = tolerance
-        contacts[key] = contact
-        return [Self.event(contact, phase: 1, timeUs: timeUs)]
-    }
-
-    /// A nil point or size ends the contact where it was last seen.
-    mutating func ended(_ key: Key, at point: TouchRelayMachine.Point?, radius: CGFloat?,
-                        tolerance: CGFloat?, cancelled: Bool, timeUs: UInt64) -> [WireInputEvent] {
-        guard var contact = contacts.removeValue(forKey: key) else { return [] }
-        contact.point = point ?? contact.point
-        contact.radius = radius ?? contact.radius
-        contact.tolerance = tolerance ?? contact.tolerance
-        return [Self.event(contact, phase: cancelled ? 3 : 2, timeUs: timeUs)]
-    }
-
-    /// Every finger down, cancelled: the app left the foreground or the
-    /// picture moved under them.
-    mutating func cancelAll(timeUs: UInt64) -> [WireInputEvent] {
-        let events = contacts.values.sorted { $0.id < $1.id }.map {
-            Self.event($0, phase: 3, timeUs: timeUs)
-        }
-        contacts.removeAll()
-        return events
-    }
-
-    private static func tenths(_ points: CGFloat) -> Int {
-        guard points.isFinite else { return 0 }
-        return Int((min(max(points, 0), 100_000) * 10).rounded())
-    }
-
-    private static func event(_ contact: Contact, phase: UInt8, timeUs: UInt64) -> WireInputEvent {
-        var event = WireInputEvent(kind: kind, phase: phase, buttons: 0, eventId: 0,
-            xNorm: contact.point.x, yNorm: contact.point.y, clientTimeUs: timeUs)
-        event.keycode = contact.id
-        event.pressureX1000 = UInt16(clamping: tenths(contact.radius))
-        event.scrollDx = Int16(clamping: tenths(contact.tolerance))
-        return event
+        needsRepeat = !contacts.isEmpty
+        number &+= 1
+        return Fingers(number: number, clientTimeUs: timeUs, fingers: contacts.map(\.finger))
     }
 }

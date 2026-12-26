@@ -36,8 +36,8 @@ requires write access; creating one in your fork does not.
 ## Set up
 
 Follow [Build from source](README.md#build-from-source). You can do most work
-on a Mac: the host builds there with a synthetic capture source, and the iPad app
-runs in the simulator. Windows-only code (DXGI capture, GPU encoders, input
+on a Mac: the host runs there with a test pattern in place of the screen,
+and the iPad app runs in the simulator. Windows-only code (DXGI capture, GPU encoders, input
 injection, the virtual display) needs a Windows PC to run for real.
 
 ## Make a change
@@ -55,6 +55,13 @@ injection, the virtual display) needs a Windows PC to run for real.
    scripts/test_ios.sh             # iPad unit and UI tests, on a Mac
    ```
 
+   If you changed `host/src/browser`, which is off by default, also run:
+
+   ```bash
+   cargo clippy -p eternal-host --all-targets --features browser-viewer --locked -- -D warnings
+   cargo test -p eternal-host --features browser-viewer --locked
+   ```
+
 5. If you changed streaming, repair or input behavior, run
    `scripts/e2e_matrix.sh` too. CI records frame rates on slow hosted machines,
    so the 55 fps gate only runs locally.
@@ -70,6 +77,9 @@ The Windows host and the iPad app must agree byte for byte.
   holds traces that both must pass.
 - New messages and fields must be negotiated with capability bits, so older builds
   ignore what they don't know.
+- `proto/testdata/every_role.json` says what must be true for each device role with
+  each mode of the computer. A new mode, role or `FEATURE_` bit needs its place there.
+  `scripts/e2e_every_role.sh` lets the real app meet the real program by it.
 
 ## User-facing text
 
@@ -88,6 +98,10 @@ or screenshots of someone's desktop. The host log records the current pairing co
 Describe what changed and why, and how you tested it: the commands you ran and,
 for hardware changes, the GPU, Windows version and iPad model. Screenshots help for
 UI changes. Draft pull requests are welcome if you'd like feedback early.
+
+CI tests a draft on Linux, Windows, macOS and an iPad with iOS 18, so the
+answer comes sooner. The small iPhone, the iPhone Duo, the oldest iOS, streaming
+from the simulator and the browser viewer follow once you mark it ready for review.
 
 ## Maintainer review
 

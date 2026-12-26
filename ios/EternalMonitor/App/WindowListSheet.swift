@@ -137,3 +137,19 @@ struct WindowListSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
+
+extension HostWindowOpener {
+    /// Why the last ask to open the PC app's window here failed.
+    var problem: String? {
+        switch state {
+        case .idle, .opening, .done(.moved):
+            return nil
+        case .unanswered:
+            return L("The PC did not say whether its app's window opened.")
+        case .done(.noScreen):
+            return L("The PC is not showing anything on this screen right now.")
+        case .done(.gone), .done(.denied), .done(.failed):
+            return L("The PC could not show its app's window on this screen.")
+        }
+    }
+}

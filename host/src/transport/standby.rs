@@ -23,7 +23,6 @@
 //! [`Session::set_not_streaming`]: super::session::Session::set_not_streaming
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eternal_wire::v2::control::{parse_control, ControlMessage};
@@ -95,6 +94,8 @@ async fn run(listen_port: u16, shared: SharedControl, mut stopped: oneshot::Rece
             opened = open(listen_port, &shared) => opened,
             _ = &mut stopped => return,
         };
+        #[cfg(feature = "browser-viewer")]
+        links.serve_browsers(&shared.browsers);
         debug!(%bound, "Answering iPads while no stream runs");
         if !serve(&mut links, bound, &shared, &mut stopped).await {
             super::park_stream_socket(&shared, links.into_udp_socket());
@@ -134,13 +135,16 @@ async fn serve(
             }
             _ = heartbeat.tick() => {
                 let config = config(shared, bound);
-                let actions = shared.session.lock().restart_tick(&config, super::now());
+                let actions = super::v3::restart_tick(shared, &config, super::now());
                 carry_out(links, shared, actions).await;
+                super::send_screen_state(links, shared).await;
+                super::send_computer(links, shared).await;
+                super::call_ipads(links, shared).await;
             }
             // A Stop during a restart pause ends a session no transport
             // can tell: say it here.
             _ = goodbyes.tick() => {
-                let goodbye = shared.session.lock().take_goodbye();
+                let goodbye = super::v3::take_goodbye(shared, super::now());
                 if let Some(goodbye) = goodbye {
                     super::say_goodbye(links, goodbye).await;
                 }
@@ -148,6 +152,12 @@ async fn serve(
             event = links.receive() => match event {
                 Ok(LinkEvent::Datagram(peer, datagram)) => {
                     answer(links, shared, bound, peer, &datagram).await;
+                }
+                // A browser's link closes with its session, for good.
+                #[cfg(feature = "browser-viewer")]
+                Ok(LinkEvent::Closed(link @ super::link::LinkId::Browser { .. })) => {
+                    let actions = shared.session.lock().link_lost(link);
+                    carry_out(links, shared, actions).await;
                 }
                 // A tunnel that closes now is gone for the next generation
                 // too; a session it carried ends on its liveness there.
@@ -187,7 +197,7 @@ async fn open(listen_port: u16, shared: &SharedControl) -> (TransportLinks, Sock
                 // The Address row and QR code follow, as for the stream.
                 let shown = crate::gui::shown_address(ip, listen_port);
                 crate::stats::PIPELINE_STATS.lock().set_listen_addr(shown);
-                let links = TransportLinks::new(socket, Arc::clone(&shared.force_next_idr));
+                let links = TransportLinks::new(socket, shared);
                 return (links, bind_addr);
             }
             Err(error) if !logged => {
@@ -204,6 +214,7 @@ fn config(shared: &SharedControl, bound: SocketAddr) -> super::SharedConfigSourc
     super::SharedConfigSource {
         shared,
         stream_epoch: 0,
+        // Not known here: heartbeats between two streams leave out what works.
         pen_available: false,
         listen: bound,
     }
@@ -226,14 +237,19 @@ async fn carry_out(
             debug!(peer = %destination, %error, "Could not reach the iPad while the stream restarts");
         }
     }
+    if let Some((asker, ask)) = actions.screen_ask {
+        shared.screen_controls.ask(asker, &ask);
+        super::send_screen_state(links, shared).await;
+    }
+    super::hear_device(shared, actions.device_state);
     if let Some(goodbye) = actions.goodbye {
         super::say_goodbye(links, goodbye).await;
     }
 }
 
 /// Answers a HELLO2 or an IDENTIFY, and hears the kept session's reports,
-/// pings, keyframe requests and goodbye, so it stays alive while the PC
-/// restarts (see [`super::session::Session::restart_tick`]). Input and
+/// pings, keyframe requests, wishes for the screen, settings and goodbye, so it stays alive while
+/// the PC restarts (see [`super::session::Session::restart_tick`]). Input and
 /// repair requests wait for the next generation.
 async fn answer(
     links: &TransportLinks,
@@ -242,7 +258,21 @@ async fn answer(
     peer: PeerId,
     datagram: &[u8],
 ) {
-    match classify(datagram) {
+    let classified = classify(datagram);
+    // v3's go to v3, as in the stream. No picture starts: the PC isn't
+    // streaming.
+    if !matches!(peer.link, LinkId::Browser { .. })
+        && !matches!(classified, Classified::LegacyHello)
+        && shared.session.lock().not_streaming().is_some()
+    {
+        let config = config(shared, bound);
+        if let Some(actions) = super::v3::on_datagram(shared, peer, datagram, &config, super::now())
+        {
+            carry_out(links, shared, actions).await;
+            return;
+        }
+    }
+    match classified {
         Classified::Control(_) => {}
         Classified::LegacyHello => {
             shared.session.lock().note_legacy_hello(peer);
@@ -253,12 +283,18 @@ async fn answer(
     let Ok((header, message)) = parse_control(datagram) else {
         return;
     };
+    if let ControlMessage::Call(wish) = message {
+        super::heard_call(links, shared, peer, wish).await;
+        return;
+    }
     let config = config(shared, bound);
     if matches!(
         message,
         ControlMessage::ReceiverReport(_)
             | ControlMessage::Ping(_)
             | ControlMessage::KeyframeRequest(_)
+            | ControlMessage::ScreenAsk(_)
+            | ControlMessage::DeviceState(_)
             | ControlMessage::Bye(_)
     ) {
         let actions = {

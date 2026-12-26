@@ -45,9 +45,7 @@ on the iPad, and every tap, keystroke and Pencil stroke goes back to the PC.
 2. **Install the iPad app.** On an iPad with iPadOS 17 or later, open
    [EternalMonitor on the App Store](https://apps.apple.com/app/id6774838098) and tap **Get**.
 3. **Connect.** With both apps open on the same network, tap your PC on the iPad
-   or scan the QR code the PC shows. For USB, on Windows 10 22H2 or Windows 11,
-   plug in the cable and keep Apple's free
-   [Apple Devices](https://apps.microsoft.com/detail/9np83lwlpz9k) app open on the PC.
+   or scan the QR code the PC shows. Or plug in the cable. That's it.
 
 The [setup guide](SETUP.md) walks through every step with the exact button names.
 The [download page](https://eternalmonitor.dev/download.html) lists the Windows and
@@ -69,6 +67,9 @@ If EternalMonitor is useful to you, a star helps other people find it.
 - **Apple Pencil as a real pen.** Windows receives Windows Ink pressure and tilt,
   and the pen lands under the tip on any monitor layout. Drawing mode ignores your
   palm on the canvas, and Clip Studio Paint works with its Tablet PC setting.
+- **[Graphics tablet](SETUP.md#use-the-ipad-as-a-graphics-tablet-optional)** (in development).
+  Draw on the iPad while watching your PC monitor. Map the active area to a
+  display and optionally blank the iPad screen. Video and audio stay off.
 - **Touch, keyboard and pointer.** Tap to click, drag, scroll with two fingers and
   hold to right-click. Hardware keyboards, trackpads and mice work too, with
   sticky modifiers and middle-click.
@@ -87,9 +88,9 @@ If EternalMonitor is useful to you, a star helps other people find it.
   screen, a display change or a stream restart. Both apps say what happened and
   what to do, and **Send feedback** writes an email to the studio with your setup
   filled in.
-- **Windows tray.** Close the window and keep your iPad connected.
-  Right-click the icon near the clock to change display modes, stop or
-  restart the stream, or quit. [See the controls](SETUP.md#windows-tray).
+- **Next to the clock.** Close the window and keep your iPad connected. Click
+  the icon next to the clock to change what the iPad shows, disconnect it or
+  quit. [See the small window](SETUP.md#the-small-window-next-to-the-clock).
 - **Updates.** On Windows, **Update now** verifies and installs the download
   with one Windows prompt. Get iPad updates from the App Store or, if you
   joined the [beta](https://testflight.apple.com/join/ppc9QfXc), from TestFlight.
@@ -130,7 +131,7 @@ Diagnostics are kept up to 30 days and may be removed sooner. Deleted or
 expired diagnostics can remain in daily backups for up to 7 more days. See
 [Automatic diagnostics](SETUP.md#automatic-diagnostics) and the
 [privacy notice](https://eternalmonitor.dev/privacy.html).
-On iPad, open Settings > Support > Diagnostics to copy or export a report.
+On iPad, open Settings > Diagnostics (with an older app on the PC, Settings > Advanced > Diagnostics) to copy or export a report.
 
 ## How it works
 
@@ -189,8 +190,10 @@ same `FFMPEG_DIR`. `scripts\package.ps1` builds a bare zip.
 <details>
 <summary><b>macOS development loop</b> (no Windows needed)</summary>
 
-On macOS the host swaps screen capture for a synthetic test pattern. The
-protocol, encoder, transport and supervisor all run for real.
+On macOS, `ETERNAL_CAPTURE=synthetic` swaps screen capture for a test pattern
+and never controls the Mac, so it needs no permissions. The protocol, encoder,
+transport and supervisor all run for real. Without it the host shows and
+controls this Mac, as [the Mac app](packaging/macos/README.md) does.
 
 ```bash
 brew install ffmpeg@7 pkgconf xcodegen
@@ -248,7 +251,8 @@ streaming system test on every pull request.
 | `ETERNAL_FPS` | Override the host frame rate; the iPad's preference still caps it |
 | `ETERNAL_INPUT` | Encoder input: `automatic` (default: BGRA for NVIDIA, YUV420 for others), `yuv420`, `auto` or `bgra` |
 | `ETERNAL_MAX_DGRAM` | Media datagram size, 576 to 1400 bytes |
-| `ETERNAL_CAPTURE` | `synthetic` swaps DXGI for a generated test pattern |
+| `ETERNAL_CAPTURE` | `synthetic` swaps screen capture for a generated test pattern; on a Mac it also turns control off |
+| `ETERNAL_SYNTH_SIZE` | Synthetic capture size as `WxH`, 16x16 to 7680x4320 (default 1280x720) |
 | `ETERNAL_AUDIO` | `synthetic` selects the deterministic audio test source |
 | `ETERNAL_HEADLESS` | `1` runs without the window; Ctrl+C shuts down cleanly |
 | `ETERNAL_ABR` | `0` disables adaptive bitrate |
@@ -256,6 +260,7 @@ streaming system test on every pull request.
 | `ETERNAL_AMF_DIAG` | `1` writes AMF bitstream diagnostics |
 | `ETERNAL_LEGACY_PTS` | `1` restores the old frame-counter timestamps |
 | `ETERNAL_DROP`, `ETERNAL_REORDER`, `ETERNAL_JITTER_MS` | Test only: inject loss, reordering or jitter |
+| `ETERNAL_FORCE_IDR_PERIOD` | Test only: request a keyframe on every Nth captured frame, to test keyframe bursts. AMD encoders (AMF) ignore it |
 | `ETERNAL_USB_DIRECT` | Test only: a TCP endpoint in place of the USB tunnel. Read only by debug builds and builds with the `usb-direct` feature |
 
 </details>
@@ -270,7 +275,7 @@ streaming system test on every pull request.
 | [ARCHITECTURE.md](ARCHITECTURE.md) | The pipeline, protocol v2 and each component |
 | [docs/decisions.md](docs/decisions.md) | Why things are the way they are, with measurements |
 | [docs/pencil-drawing.md](docs/pencil-drawing.md) | Apple Pencil, Windows Ink and Clip Studio Paint |
-| [docs/pairing.md](docs/pairing.md), [docs/keyboard-input.md](docs/keyboard-input.md), [docs/host-settings.md](docs/host-settings.md), [docs/audio-codec.md](docs/audio-codec.md) | Feature details |
+| [docs/pairing.md](docs/pairing.md), [docs/keyboard-input.md](docs/keyboard-input.md), [docs/host-settings.md](docs/host-settings.md), [docs/audio-codec.md](docs/audio-codec.md), [docs/ai-agents.md](docs/ai-agents.md) | Feature details |
 | [docs/hardware-verification.md](docs/hardware-verification.md) | The release test record and the hands-on checklist |
 | [Release testing](docs/beta-testing.md) | Shipping a build through TestFlight: signing and what to test |
 | [docs/design.md](docs/design.md) | The shared look of the apps and the website |
@@ -301,7 +306,7 @@ described in [SECURITY.md](SECURITY.md), not on Discord or in an issue.
 
 EternalMonitor is released under the [MIT License](LICENSE), © 2026 Sideband Studio.
 The Windows installer also ships third-party components under their own licenses,
-including the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver)
-and FFmpeg.
+including the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver),
+FFmpeg and a file of [winget](https://github.com/microsoft/winget-cli).
 
 Built by [Sideband Studio](https://sideband.studio).

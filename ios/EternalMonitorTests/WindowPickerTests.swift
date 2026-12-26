@@ -99,14 +99,14 @@ final class WindowPickerTests: XCTestCase {
     }
 
     func testTheWindowVectorsParseAndEncodeBack() throws {
-        let entryBytes = bytes("454d026000002400785634123500000001000700030102000f434c495053747564696f5061696e740be7b79ae794bb2e636c6970")
+        let entryBytes = bytes("454d023f00002400785634123500000001000700030102000f434c495053747564696f5061696e740be7b79ae794bb2e636c6970")
         let (_, entryMessage) = try XCTUnwrap(Wire.parseControl(entryBytes))
         XCTAssertEqual(entryMessage, .windowList(.entry(WindowEntry(
             listId: 7, count: 3, index: 1, flags: WindowEntry.minimizedFlag,
             app: "CLIPStudioPaint", title: "線画.clip"))))
         XCTAssertEqual(Wire.encodeControl(sessionId: 0x1234_5678, msgSeq: 53, message: entryMessage), entryBytes)
 
-        let movedBytes = bytes("454d0260000006007856341236000000010107000202")
+        let movedBytes = bytes("454d023f000006007856341236000000010107000202")
         let (_, movedMessage) = try XCTUnwrap(Wire.parseControl(movedBytes))
         XCTAssertEqual(movedMessage, .windowList(.moved(listId: 7, index: 2, status: .denied)))
         XCTAssertEqual(Wire.encodeControl(sessionId: 0x1234_5678, msgSeq: 54, message: movedMessage), movedBytes)
@@ -121,7 +121,7 @@ final class WindowPickerTests: XCTestCase {
     }
 
     func testWindowListsRejectWhatRustRejects() {
-        let valid = bytes("454d026000002400785634123500000001000700030102000f434c495053747564696f5061696e740be7b79ae794bb2e636c6970")
+        let valid = bytes("454d023f00002400785634123500000001000700030102000f434c495053747564696f5061696e740be7b79ae794bb2e636c6970")
         XCTAssertNotNil(Wire.parseControl(valid))
         for (offset, value): (Int, UInt8) in [(16, 2), (17, 5), (18, 0), (20, 1), (20, 65), (21, 3)] {
             var bad = valid
@@ -129,7 +129,7 @@ final class WindowPickerTests: XCTestCase {
             if offset == 18 { bad[19] = 0 }
             XCTAssertNil(Wire.parseControl(bad), "byte \(offset) = \(value)")
         }
-        var badStatus = bytes("454d0260000006007856341236000000010107000202")
+        var badStatus = bytes("454d023f000006007856341236000000010107000202")
         badStatus[21] = 5
         XCTAssertNil(Wire.parseControl(badStatus))
         for cut in 16..<valid.count {

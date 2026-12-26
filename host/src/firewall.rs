@@ -8,7 +8,7 @@
 //! thread reads the firewall policy at startup and every [`RECHECK`] and logs
 //! the result when it changes.
 //!
-//! The Stream page warns only when the block is certain for the network an
+//! The home page warns only when the block is certain for the network an
 //! iPad would use, and only for what Setup or one switch removes: this
 //! exe's own unscoped Block rule, or "Blocks all incoming connections", on
 //! every profile in use, with a home network address and no iPad connected.
@@ -343,7 +343,7 @@ pub struct Report {
     pub lan: bool,
 }
 
-/// What the Stream page may say: a block certain on every network in use,
+/// What the home page may say: a block certain on every network in use,
 /// and one Setup or a single switch removes. A rule for every program is
 /// only logged.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -674,13 +674,24 @@ static RECHECK_NOW: (Mutex<bool>, std::sync::Condvar) =
     (Mutex::new(false), std::sync::Condvar::new());
 
 /// Reads the policy again at once (after "Fix it" ran), on the thread
-/// [`watch`] started.
-pub fn recheck_now() {
+/// [`watch`] started. Returns the [`read_count`] at which that read is done:
+/// one going on already may have seen the policy as it was.
+pub fn recheck_now() -> u64 {
     let (wanted, wake) = &RECHECK_NOW;
-    if let Ok(mut wanted) = wanted.lock() {
-        *wanted = true;
-        wake.notify_all();
-    }
+    let mut wanted = wanted
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Counted before the thread can wake for this request.
+    let next = BEGUN.load(std::sync::atomic::Ordering::Acquire) + 1;
+    *wanted = true;
+    wake.notify_all();
+    next
+}
+
+/// A read starts: see [`BEGUN`].
+#[cfg(any(windows, test))]
+fn begin_read() {
+    BEGUN.fetch_add(1, std::sync::atomic::Ordering::Release);
 }
 
 /// Waits up to `timeout`, or until [`recheck_now`].
@@ -695,9 +706,28 @@ fn wait_for_recheck(timeout: Duration) {
     }
 }
 
+/// Reads begun and done. One thread takes them, one at a time, so the
+/// n-th begun is the n-th done.
+static BEGUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Even an unchanged or failed read completes an explicit check.
+pub fn read_count() -> u64 {
+    READS.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// The last reading, if the last read worked. `None` off Windows.
 pub fn latest() -> Option<Report> {
     LATEST.lock().ok()?.clone()
+}
+
+/// Debug builds only: the home page shows `report` as the last reading.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn set_test_report(report: Option<Report>) {
+    if let Ok(mut latest) = LATEST.lock() {
+        *latest = report;
+    }
 }
 
 /// Takes one read's result: stores and logs a report when it changes, and
@@ -708,6 +738,7 @@ fn observe(read: Result<Report, String>, failed: &mut bool) {
     let Ok(mut latest) = LATEST.lock() else {
         return;
     };
+    READS.fetch_add(1, std::sync::atomic::Ordering::Release);
     match read {
         Ok(report) => {
             *failed = false;
@@ -744,6 +775,7 @@ pub fn watch(port: u16) {
             .spawn(move || {
                 let mut failed = false;
                 loop {
+                    begin_read();
                     let lan = crate::network::adapters().is_some_and(|adapters| {
                         crate::network::rank(&adapters)
                             .iter()
@@ -1499,7 +1531,7 @@ mod tests {
     }
 
     /// The fields the verdict can't do without fail the whole reading,
-    /// which clears what the Stream page shows.
+    /// which clears what the home page shows.
     #[test]
     fn a_failed_action_or_profile_read_fails_the_reading() {
         for broken in ["direction", "action", "enabled", "protocol", "profiles"] {
@@ -1755,7 +1787,7 @@ mod tests {
     }
 
     /// A read that fails drops the last reading, so a block that is gone
-    /// can't stay on the Stream page.
+    /// can't stay on the home page.
     #[test]
     fn a_failed_read_clears_the_last_reading() {
         let blocked = report(&[on(PUBLIC)], &[prompt_block(PUBLIC)]);
@@ -1889,6 +1921,12 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         recheck_now();
         waiting.join().unwrap();
+        // A read going on when one is asked for doesn't answer the request.
+        begin_read();
+        let asked = recheck_now();
+        wait_for_recheck(Duration::from_secs(30));
+        begin_read();
+        assert_eq!(BEGUN.load(std::sync::atomic::Ordering::Acquire), asked);
         assert!(
             started.elapsed() < Duration::from_secs(10),
             "{:?}",

@@ -122,9 +122,7 @@ final class GoodbyeTests: XCTestCase {
         XCTAssertGreaterThan(answered, 0, "the iPad never tried the PC again")
         try await until("gave up") { manager.reconnectAttempt == 0 && manager.state == .disconnected }
         // Every attempt ran out: no promise that it reconnects by itself.
-        XCTAssertEqual(manager.problem?.title, "Your PC hasn't come back from its update yet")
-        XCTAssertFalse(manager.problem?.detail.contains("reconnects") ?? true)
-        XCTAssertEqual(manager.problem?.actions, [.retry])
+        XCTAssertEqual(manager.problem, .pcUpdating(.notBack))
     }
 
     /// With Auto-reconnect off nothing retries, so the message says to try
@@ -136,14 +134,71 @@ final class GoodbyeTests: XCTestCase {
         UserDefaults.standard.set(false, forKey: "autoReconnect")
         host.sendBye(.hostShuttingDown)
         try await until("disconnected") { manager.state == .disconnected }
-        XCTAssertEqual(manager.problem?.title, "Your PC is updating EternalMonitor")
-        XCTAssertFalse(manager.problem?.detail.contains("reconnects") ?? true, manager.problem?.detail ?? "")
-        XCTAssertEqual(manager.problem?.actions, [.retry])
+        XCTAssertEqual(manager.problem, .pcUpdating(.manual))
         let attempts = await Task.detached { host.helloAttempts(within: 1.5) }.value
         XCTAssertEqual(attempts, 0)
     }
 
-    /// The update popup waits for Connect to settle: never between reconnect
+    /// Turning off Reconnect automatically stops a cycle that is already
+    /// going, during an attempt and in the wait before one.
+    func testTurningOffReconnectStopsTheCycle() async throws {
+        for backoff in [0.05, 30] {
+            let host = FakeUDPHost()
+            let manager = try await streaming(host)
+            defer { manager.cancel() }
+            manager.timing.reconnectBackoffSeconds = { _ in backoff }
+            host.sendBye(.hostShuttingDown)
+            try await until("reconnecting") {
+                manager.reconnectAttempt == 1 && manager.state == (backoff < 1 ? .connecting : .disconnected)
+            }
+            UserDefaults.standard.set(false, forKey: "autoReconnect")
+            manager.automaticReconnectChanged()
+            XCTAssertEqual(manager.state, .disconnected)
+            XCTAssertEqual(manager.reconnectAttempt, 0)
+            XCTAssertEqual(manager.problem, .pcUpdating(.manual))
+            // The attempt that was under way left its HELLO2s behind.
+            _ = await Task.detached { host.helloAttempts(within: 0.4) }.value
+            let attempts = await Task.detached { host.helloAttempts(within: 1.5) }.value
+            XCTAssertEqual(attempts, 0)
+        }
+    }
+
+    /// An attempt that just failed for a reason the user can fix keeps its
+    /// card, with the way to fix it.
+    func testTurningOffReconnectKeepsTheLatestProblem() async throws {
+        let host = FakeUDPHost()
+        let manager = try await streaming(host)
+        defer { manager.cancel() }
+        manager.timing.reconnectBackoffSeconds = { _ in 30 }
+        host.sendBye(.hostShuttingDown)
+        try await until("reconnecting") { manager.reconnectAttempt == 1 && manager.state == .disconnected }
+        manager.problem = .localNetworkBlocked
+        UserDefaults.standard.set(false, forKey: "autoReconnect")
+        manager.automaticReconnectChanged()
+        XCTAssertEqual(manager.problem, .localNetworkBlocked)
+        XCTAssertEqual(manager.connectionHelp, .localNetwork)
+    }
+
+    /// It changes nothing about a stream, or a connection the user started.
+    func testTurningOffReconnectKeepsTheSession() async throws {
+        let host = FakeUDPHost()
+        let manager = try await streaming(host)
+        defer { manager.cancel() }
+        UserDefaults.standard.set(false, forKey: "autoReconnect")
+        manager.automaticReconnectChanged()
+        XCTAssertEqual(manager.state, .connected)
+        XCTAssertNil(manager.problem)
+
+        let silent = FakeUDPHost()
+        let started = ConnectionManager(timing: Self.quickReconnects)
+        defer { started.cancel() }
+        started.connect(host: "127.0.0.1", port: silent.port)
+        started.automaticReconnectChanged()
+        XCTAssertEqual(started.state, .connecting)
+        XCTAssertNil(started.problem)
+    }
+
+    /// Nothing comes over Connect until it settles: never between reconnect
     /// attempts, where a tap meant for "Reconnecting" would hit its backdrop,
     /// nor over the card the cycle ends with. Once that is dismissed, it may.
     func testTheConnectScreenIsNotIdleDuringAReconnectCycle() async throws {
@@ -191,19 +246,9 @@ final class GoodbyeTests: XCTestCase {
         XCTAssertTrue(manager.isIdleOnConnect)
     }
 
-    /// A PC too old for this app turns it down. Its error says to update the
-    /// PC, so a pending update popup (which points to TestFlight) waits until
-    /// the error is dismissed.
-    func testAVersionMismatchErrorKeepsTheUpdatePopupAway() async throws {
-        let suite = "GoodbyeTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let manifest = Data(#"{"schema":1,"ipad":{"version":"9.9.9","build":999}}"#.utf8)
-        let updates = UpdateChecker(defaults: defaults, source: .injected(manifest),
-                                    installed: InstalledApp(version: "0.3.1", build: 166))
-        updates.checkIfDue()
-        XCTAssertNotNil(updates.popup, "an update is pending")
-
+    /// A PC too old for this app turns it down, and its error says to update
+    /// the PC.
+    func testAVersionMismatchSaysWhichSideIsOlder() async throws {
         let host = FakeUDPHost()
         let manager = ConnectionManager()
         defer { manager.cancel() }
@@ -212,13 +257,25 @@ final class GoodbyeTests: XCTestCase {
         XCTAssertTrue(answered, "the iPad never sent HELLO2")
         try await until("turned down") { manager.state == .disconnected && manager.connectionError != nil }
         XCTAssertEqual(manager.versionMismatch, .pcOlder)
-        XCTAssertTrue(manager.connectionError?.contains("click Update now on the PC") == true, manager.connectionError ?? "")
         XCTAssertNil(manager.problem)
-        XCTAssertFalse(manager.isIdleOnConnect && updates.popup != nil, "the popup must not cover the error")
+        XCTAssertFalse(manager.isIdleOnConnect)
 
-        // The user dismisses the error (ConnectView's close button).
+        // The user dismisses the error (ConnectView's back button).
         manager.connectionError = nil
-        XCTAssertTrue(manager.isIdleOnConnect && updates.popup != nil, "then the popup shows")
+        XCTAssertTrue(manager.isIdleOnConnect)
+    }
+
+    /// Nobody is left who could hear Stop.
+    func testTheCameraEndsWithTheConnection() async throws {
+        let host = FakeUDPHost()
+        let manager = try await streaming(host)
+        defer { manager.cancel() }
+        manager.camera.connected(to: "PC") { _, _ in }
+        manager.camera.heard(CameraMessage.wanted, Data([1, 0, 0, 0, 0xD0, 2] + [UInt8](repeating: 0, count: 7)))
+        XCTAssertEqual(manager.camera.phase, .asking)
+        host.sendBye(.userDisconnect)
+        try await until("disconnected") { manager.state == .disconnected }
+        XCTAssertEqual(manager.camera.phase, .idle)
     }
 
     /// Disconnected from the PC's side: the iPad stays away.
@@ -229,7 +286,6 @@ final class GoodbyeTests: XCTestCase {
         host.sendBye(.userDisconnect)
         try await until("disconnected") { manager.state == .disconnected }
         XCTAssertEqual(manager.problem, .pcEndedSession)
-        XCTAssertEqual(manager.problem?.actions, [.retry])
         let attempts = await Task.detached { host.helloAttempts(within: 1.5) }.value
         XCTAssertEqual(attempts, 0, "no automatic reconnecting after a disconnect from the PC")
         XCTAssertEqual(manager.reconnectAttempt, 0)
@@ -248,7 +304,6 @@ final class GoodbyeTests: XCTestCase {
             host.sendBye(reason)
             try await until("disconnected") { manager.state == .disconnected }
             XCTAssertEqual(manager.problem, problem)
-            XCTAssertEqual(manager.problem?.actions, [.retry])
             let attempts = await Task.detached { host.helloAttempts(within: 1.5) }.value
             XCTAssertEqual(attempts, 0, "no automatic reconnecting to a PC that went down")
             XCTAssertEqual(manager.reconnectAttempt, 0)
@@ -267,10 +322,6 @@ final class GoodbyeTests: XCTestCase {
         host.sendBye(.error)
         try await until("disconnected") { manager.state == .disconnected }
         XCTAssertEqual(manager.problem, .pcEndedSessionOnError)
-        XCTAssertEqual(manager.problem?.title, "The connection to your PC ended")
-        XCTAssertTrue(manager.problem?.detail.hasPrefix("The connection to your PC dropped") == true,
-                      manager.problem?.detail ?? "")
-        XCTAssertEqual(manager.problem?.actions, [.retry])
         let attempts = await Task.detached { host.helloAttempts(within: 1.5) }.value
         XCTAssertEqual(attempts, 0)
     }

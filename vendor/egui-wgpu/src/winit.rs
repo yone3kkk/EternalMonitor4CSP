@@ -32,8 +32,10 @@ pub const REPLACEMENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// there ends only that try, so an app's panic hook can tell it from others.
 pub const REPLACEMENT_THREAD: &str = "wgpu device replacement";
 
-/// EternalMonitor patch: how often the window looks for a replacement device being made.
-const REPLACEMENT_POLL: Duration = Duration::from_millis(100);
+/// EternalMonitor patch: how often the window looks for a replacement device being made. It
+/// looks twice, for the device and for the renderer, and a window coming back from the tray
+/// waits on both.
+const REPLACEMENT_POLL: Duration = Duration::from_millis(20);
 
 /// EternalMonitor patch: what [`Answer::poll`] found.
 #[derive(Debug)]
@@ -202,6 +204,13 @@ impl Replacement {
         false
     }
 
+    /// The device was let go at `now` with nothing wrong: making the next one is no
+    /// retry.
+    pub fn rested(&mut self, now: Instant) {
+        self.drawing_since = None;
+        self.next_try = Some(now);
+    }
+
     /// The device presented a frame at `now`.
     pub fn drew(&mut self, now: Instant) {
         self.drawing_since.get_or_insert(now);
@@ -216,6 +225,34 @@ impl Replacement {
     }
 }
 
+/// EternalMonitor patch: when a hidden window's device is let go. The app says with
+/// [`Rest::allow`] that it hid the window itself, as in the tray; a window not shown yet,
+/// or behind another one, keeps its device.
+#[derive(Debug, Default)]
+pub struct Rest {
+    hidden_since: Option<Instant>,
+}
+
+static MAY_REST: AtomicBool = AtomicBool::new(false);
+
+impl Rest {
+    /// A window opened again within this time still has its device.
+    pub const AFTER: Duration = Duration::from_secs(10);
+
+    pub fn allow(allowed: bool) {
+        MAY_REST.store(allowed, Ordering::SeqCst);
+    }
+
+    /// Whether the device goes now, for a window that is `hidden` at `now`.
+    pub fn due(&mut self, hidden: bool, now: Instant) -> bool {
+        if !hidden || !MAY_REST.load(Ordering::SeqCst) {
+            self.hidden_since = None;
+            return false;
+        }
+        now.duration_since(*self.hidden_since.get_or_insert(now)) >= Self::AFTER
+    }
+}
+
 struct SurfaceState {
     surface: wgpu::Surface<'static>,
     alpha_mode: wgpu::CompositeAlphaMode,
@@ -224,6 +261,8 @@ struct SurfaceState {
     resizing: bool,
     needs_reconfigure: bool,
     needs_recreate: bool,
+    // EternalMonitor patch: only detach a surface on hide once it has been visible.
+    seen_visible: bool,
 }
 
 /// Everything you need to paint egui with [`wgpu`] on [`winit`].
@@ -245,6 +284,11 @@ pub struct Painter {
     depth_texture_view: ViewportIdMap<wgpu::TextureView>,
     msaa_texture_view: ViewportIdMap<wgpu::TextureView>,
     surfaces: ViewportIdMap<SurfaceState>,
+    // EternalMonitor patch: viewports whose surface was detached while hidden
+    // in the tray; recreated on the next visible set_window call.
+    detached_while_hidden: ViewportIdSet,
+    /// When the window has been hidden long enough to let its device go too.
+    rest: Rest,
     capture_tx: CaptureSender,
     capture_rx: CaptureReceiver,
 
@@ -303,6 +347,8 @@ impl Painter {
             depth_texture_view: Default::default(),
             surfaces: Default::default(),
             msaa_texture_view: Default::default(),
+            detached_while_hidden: Default::default(),
+            rest: Rest::default(),
 
             capture_tx,
             capture_rx,
@@ -434,19 +480,65 @@ impl Painter {
         profiling::scope!("Painter::set_window"); // profile_function gives bad names for async functions
 
         if let Some(window) = window {
-            let size = window.inner_size();
-            if !self.surfaces.contains_key(&viewport_id) {
+            let visible = window.is_visible();
+            if visible != Some(false) {
+                self.detached_while_hidden.remove(&viewport_id);
+            }
+            if viewport_id == ViewportId::ROOT
+                && self.rest.due(visible == Some(false), Instant::now())
+                && self.render_state.is_some()
+                && !self.device_lost.load(Ordering::SeqCst)
+            {
+                self.let_device_go();
+                self.detached_while_hidden.insert(viewport_id);
+                return Ok(());
+            }
+            if let Some(surface_state) = self.surfaces.get_mut(&viewport_id) {
+                match visible {
+                    Some(true) => surface_state.seen_visible = true,
+                    Some(false)
+                        if surface_state.seen_visible
+                            && !self.rebuilding
+                            && !self.device_lost.load(Ordering::SeqCst) =>
+                    {
+                        self.surfaces.remove(&viewport_id);
+                        self.depth_texture_view.remove(&viewport_id);
+                        self.msaa_texture_view.remove(&viewport_id);
+                        self.detached_while_hidden.insert(viewport_id);
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
+            if !self.surfaces.contains_key(&viewport_id)
+                && !self.detached_while_hidden.contains(&viewport_id)
+            {
+                if visible != Some(false)
+                    && self.device_lost.load(Ordering::SeqCst)
+                    && !self.rebuilding
+                {
+                    self.drop_lost_device();
+                }
                 // EternalMonitor patch: a lost device is replaced off this thread.
                 if self.rebuilding {
                     self.replace_device(viewport_id, window);
                     return Ok(());
                 }
-                let surface = self.instance.create_surface(window)?;
-                self.add_surface(surface, viewport_id, size).await?;
+                if !self.device_lost.load(Ordering::SeqCst) {
+                    let size = window.inner_size();
+                    let surface = self.instance.create_surface(window)?;
+                    self.add_surface(surface, viewport_id, size).await?;
+                    if let Some(surface_state) = self.surfaces.get_mut(&viewport_id)
+                        && visible == Some(true)
+                    {
+                        surface_state.seen_visible = true;
+                    }
+                }
             }
         } else {
             log::warn!("No window - clearing all surfaces");
             self.surfaces.clear();
+            self.detached_while_hidden.clear();
         }
         Ok(())
     }
@@ -476,6 +568,7 @@ impl Painter {
         } else {
             log::warn!("No window - clearing all surfaces");
             self.surfaces.clear();
+            self.detached_while_hidden.clear();
         }
         Ok(())
     }
@@ -503,6 +596,9 @@ impl Painter {
     /// EternalMonitor patch: forget a lost device and everything made on it. eframe calls
     /// [`Self::set_window`] before each paint, which builds a new device and surfaces.
     fn drop_lost_device(&mut self) {
+        if let Some(render_state) = &self.render_state {
+            let _ = render_state.device.poll(wgpu::PollType::Poll);
+        }
         self.render_state = None;
         self.surfaces.clear();
         self.depth_texture_view.clear();
@@ -520,6 +616,23 @@ impl Painter {
                 self.context.request_repaint_after(wait);
             }
         }
+    }
+
+    /// EternalMonitor patch: a window hidden in the tray keeps no device and nothing made
+    /// on one. It is made again as for a lost one, once the window is visible.
+    fn let_device_go(&mut self) {
+        if let Some(render_state) = &self.render_state {
+            render_state.device.set_device_lost_callback(|_, _| {});
+        }
+        self.render_state = None;
+        self.surfaces.clear();
+        self.depth_texture_view.clear();
+        self.msaa_texture_view.clear();
+        self.screen_capture_state = None;
+        self.rebuilding = true;
+        self.restore_fonts = false;
+        self.replacement.rested(Instant::now());
+        log::info!("Let the hidden window's wgpu device go");
     }
 
     /// EternalMonitor patch: work towards a new device for a lost one, without blocking.
@@ -677,10 +790,10 @@ impl Painter {
         self.device_lost = lost;
         self.render_state = Some(render_state);
         let size = window.inner_size();
-        self.install_surface(surface, viewport_id, size.width, size.height, false);
         self.rebuilding = false;
+        self.install_surface(surface, viewport_id, size.width, size.height, false);
         self.restore_fonts = true;
-        log::info!("Replaced the lost wgpu device");
+        log::info!("The window has a new wgpu device");
     }
 
     /// EternalMonitor patch: a try at a new device failed at `now`.
@@ -759,6 +872,7 @@ impl Painter {
                 resizing,
                 needs_reconfigure: false,
                 needs_recreate: false,
+                seen_visible: false,
             },
         );
         let Some(width) = NonZeroU32::new(width) else {
@@ -794,8 +908,15 @@ impl Painter {
         let width = width_in_pixels.get();
         let height = height_in_pixels.get();
 
-        let render_state = self.render_state.as_ref().unwrap();
-        let surface_state = self.surfaces.get_mut(&viewport_id).unwrap();
+        if self.rebuilding || self.device_lost.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(render_state) = self.render_state.as_ref() else {
+            return;
+        };
+        let Some(surface_state) = self.surfaces.get_mut(&viewport_id) else {
+            return;
+        };
 
         surface_state.width = width;
         surface_state.height = height;
@@ -1306,6 +1427,8 @@ impl Painter {
 
     pub fn gc_viewports(&mut self, active_viewports: &ViewportIdSet) {
         self.surfaces.retain(|id, _| active_viewports.contains(id));
+        self.detached_while_hidden
+            .retain(|id| active_viewports.contains(id));
         self.depth_texture_view
             .retain(|id, _| active_viewports.contains(id));
         self.msaa_texture_view

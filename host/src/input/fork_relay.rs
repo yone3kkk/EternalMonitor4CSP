@@ -129,7 +129,7 @@ impl InputRelay {
                         continue;
                     }
                     #[cfg(windows)]
-                    if !self.touch.inject(&frame) {
+                    if !self.fork_touch.inject(&frame) {
                         // The device that held the round's contacts is gone,
                         // so the round is over for Windows too: the fingers
                         // are ignored until they lift, and this batch's
