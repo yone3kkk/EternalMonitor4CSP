@@ -70,7 +70,7 @@ function Wait-Run([long]$Id) {
 
 # True when no job got a runner: every job finished without running a step.
 function Test-NotAcquired([long]$Id) {
-    $jobs = @(Invoke-Checked 'gh' @('api', "repos/$Repo/actions/runs/$Id/jobs", '--jq', '.jobs[] | {conclusion, steps: (.steps | length)}') -split "`n" |
+    $jobs = @((Invoke-Checked 'gh' @('api', "repos/$Repo/actions/runs/$Id/jobs", '--jq', '.jobs[] | {conclusion, steps: (.steps | length)}')) -split "`n" |
         Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
     $jobs.Count -gt 0 -and -not ($jobs | Where-Object { $_.steps -gt 0 })
 }
@@ -115,7 +115,7 @@ if ($v.conclusion -ne 'success') {
 }
 
 # Download. Artifacts are kept 14 days (retention-days in the workflow).
-$arts = @(Invoke-Checked 'gh' @('api', "repos/$Repo/actions/runs/$RunId/artifacts", '--jq', '.artifacts[] | {name, expired}') -split "`n" |
+$arts = @((Invoke-Checked 'gh' @('api', "repos/$Repo/actions/runs/$RunId/artifacts", '--jq', '.artifacts[] | {name, expired}')) -split "`n" |
     Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
 if (-not ($arts | Where-Object { -not $_.expired })) {
     Fail "run $RunId の .ipa は保存期間（14日）を過ぎて消えています。-Latest を外して新しくビルドしてください。"
